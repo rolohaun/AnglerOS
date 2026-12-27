@@ -1209,7 +1209,10 @@ select { cursor: pointer; }
 .cal-table .cal-changed td:last-child { color: var(--accent); font-weight: 700; }
 .cal-part { display: flex; flex-wrap: wrap; gap: .8rem; border: 1px solid var(--border); border-radius: 6px; }
 .cal-part p { flex-basis: 100%; }
-.cal-part input { width: 84px; }
+.cal-part input, .cal-temps input { width: 84px; }
+.cal-temps { align-items: center; }
+.cal-ring { display: grid; grid-template-columns: repeat(3, auto); justify-content: start; align-items: center; gap: .6rem 1.2rem; }
+@media (max-width: 760px) { .cal-ring { grid-template-columns: 1fr 1fr; } .cal-ring span { grid-column: 1 / -1; } }
 .cal-foot { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 58px; padding: 0 1rem .8rem; }
 .cal-bad, .cal-foot .cal-bad { color: var(--warning); }
 @media (max-width: 760px) { .cal-measure { grid-template-columns: 1fr; } }

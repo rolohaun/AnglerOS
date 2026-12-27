@@ -358,7 +358,20 @@
           <div class="card-title"><span><span class="widget-ico">&#9651;</span>Delta Calibration</span></div>
 
           <div class="cal-body" id="cal-intro">
-            <p>Measure seven points with a sheet of paper, and AnglerOS works out the radius, endstop offsets, tower angles and, if needed, the height. Nothing changes until you save.</p>
+            <p>Levels the bed with a sheet of paper, and gets part sizes right with a printed ring. Nothing changes until you save.</p>
+            <p class="muted">First set the real arm length, from joint center to joint center, with <code>M665 L</code> in the console and save it with <code>M500</code>.</p>
+            <strong>1. Print and measure the test ring</strong>
+            <p class="muted">You can skip this if your prints already come out the right size.</p>
+            <div class="cal-actions cal-temps">
+              <label>Nozzle <input id="cal-nozzle" type="number" min="170" max="300" value="205"> &deg;C</label>
+              <label>Bed <input id="cal-bed" type="number" min="0" max="120" value="0"> &deg;C</label>
+              <button id="cal-ring" class="btn-secondary" type="button" disabled>Add the ring to my files</button>
+            </div>
+            <ol>
+              <li>Print it from the Dashboard. Before removing it, write A, B and C on the sides facing those towers: A front left, B front right, C back.</li>
+              <li>With calipers, measure from each lettered side straight across to the opposite side: once outside, once inside.</li>
+            </ol>
+            <strong>2. Measure the bed</strong>
             <ol>
               <li>Clear the bed, clean the tip of the nozzle, and let it cool down.</li>
               <li>At each point, slide paper under the nozzle and lower it until the paper just drags.</li>
@@ -392,14 +405,18 @@
 
           <div class="cal-body" id="cal-result" hidden>
             <p id="cal-flat"></p>
+            <p id="cal-shape"></p>
             <table id="cal-table" class="cal-table"></table>
+            <label class="cal-check"><input type="checkbox" id="cal-keep" checked> Keep the radius and tower angles, and only level the bed. Turn off only if the bed is known to be flat.</label>
             <label class="cal-check"><input type="checkbox" id="cal-height"> Also set the height, so the paper drags at Z 0. Leave off to keep your first-layer height.</label>
             <fieldset class="cal-part">
-              <legend>Printed part size (optional)</legend>
-              <p class="muted">To correct the size of prints, measure a part printed with the current settings.</p>
-              <label>Should be <input id="cal-size" type="number" step="0.01" min="1" value="20"> mm</label>
-              <label>X width <input id="cal-mx" type="number" step="0.01" min="0"> mm</label>
-              <label>Y width <input id="cal-my" type="number" step="0.01" min="0"> mm</label>
+              <legend>Test ring (finds radius and tower angles)</legend>
+              <p class="muted">Measure halfway along each side, above the bottom edge. Only use a ring printed with the current settings.</p>
+              <div class="cal-ring">
+                <span>From A straight across</span><label>Outside <input data-ring="Ao" type="number" step="0.01" min="0" inputmode="decimal"> mm</label><label>Inside <input data-ring="Ai" type="number" step="0.01" min="0" inputmode="decimal"> mm</label>
+                <span>From B straight across</span><label>Outside <input data-ring="Bo" type="number" step="0.01" min="0" inputmode="decimal"> mm</label><label>Inside <input data-ring="Bi" type="number" step="0.01" min="0" inputmode="decimal"> mm</label>
+                <span>From C straight across</span><label>Outside <input data-ring="Co" type="number" step="0.01" min="0" inputmode="decimal"> mm</label><label>Inside <input data-ring="Ci" type="number" step="0.01" min="0" inputmode="decimal"> mm</label>
+              </div>
             </fieldset>
             <p id="cal-warn" class="cal-bad" role="alert"></p>
             <div class="cal-actions">

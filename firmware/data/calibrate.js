@@ -9,8 +9,9 @@
   const $ = (id) => document.getElementById('cal-' + id);
   const el = {};
   ['intro', 'measure', 'result', 'start', 'known', 'cancel', 'status', 'map', 'step', 'hint', 'z', 'next', 'back',
-    'table', 'flat', 'height', 'size', 'mx', 'my', 'save', 'again', 'undo', 'discard', 'warn'].forEach((k) => { el[k] = $(k); });
+    'table', 'flat', 'shape', 'keep', 'height', 'ring', 'nozzle', 'bed', 'save', 'again', 'undo', 'discard', 'warn'].forEach((k) => { el[k] = $(k); });
   const jogs = document.querySelectorAll('[data-cal]');
+  const widths = document.querySelectorAll('[data-ring]');  // outside and inside, toward A, B, C
   const LABELS = ['the center', 'tower A (front left)', 'the front, between A and B', 'tower B (front right)',
     'the right, opposite A', 'tower C (back)', 'the left, opposite B'];
   const FAST = 1800, DOWN = 1200, JOG = 300;  // mm/min
@@ -94,8 +95,7 @@
   async function readSettings() {
     const a = await ask(['M665'], new RegExp('M665 L' + N + ' R' + N + ' H' + N + '.* X' + N + ' Y' + N + ' Z' + N + '(?: A' + N + ' B' + N + ' C' + N + ')?'), 8, 'M665');
     const b = await ask(['M666'], new RegExp('M666 X' + N + ' Y' + N + ' Z' + N), 8, 'M666');
-    if ([a[7], a[8], a[9]].some((v) => v && +v !== 0)) throw new Error('Printers with separate arm lengths per tower are not supported.');
-    return { rod: +a[1], radius: +a[2], height: +a[3], tower: [+a[4], +a[5], +a[6]], endstop: [+b[1], +b[2], +b[3]] };
+    return { rod: +a[1], arm: [a[7], a[8], a[9]].map((v) => +(v || 0)), radius: +a[2], height: +a[3], tower: [+a[4], +a[5], +a[6]], endstop: [+b[1], +b[2], +b[3]] };
   }
 
   // ---- Steps ----
@@ -141,6 +141,41 @@
     if (i > 0 || touched.length) await moveTo([at[0], at[1], Math.max(at[2], reference() + 5)], DOWN);
     await moveTo([x, y, Math.max(at[2], start)], FAST);
     await moveTo([x, y, Math.round(start * 100) / 100], DOWN);
+  }
+
+  // ---- Test ring ----
+  // Lowers this printer's speed limits for the ring and puts them back after.
+  async function ownLimits() {
+    const found = {};
+    const keep = (e) => {
+      const m = e.detail.line.match(/^(?:echo:)?\s*(M203 X\S+ Y\S+ Z\S+|M204 P\S+ R\S+ T\S+|M900 K\S+)/);
+      if (m) found[m[1].slice(0, 4)] = m[1];
+    };
+    window.addEventListener('angleros:printer-line', keep);
+    try { await ask(['M503', 'M114'], /^X:-?[\d.]+ Y:/, 15, 'M503'); } finally { window.removeEventListener('angleros:printer-line', keep); }
+    if (!found.M203) throw new Error('The printer did not report its speed limits.');
+    const calm = { M204: 'M204 P1000 R1000 T1000', M900: 'M900 K0' };
+    return { before: Object.keys(found).filter((k) => calm[k]).map((k) => calm[k]), after: Object.values(found) };
+  }
+
+  function makeRing() {
+    const nozzle = Math.round(+el.nozzle.value), bed = Math.round(+el.bed.value || 0);
+    if (!(nozzle >= 170 && nozzle <= 300) || !(bed >= 0 && bed <= 120)) {
+      say('Check the temperatures: nozzle 170 to 300, bed 0 to 120.', true);
+      return;
+    }
+    during('Making the test ring...', async () => {
+      const max = await ask(['M211'], new RegExp('Max:\\s+X' + N), 8, 'M211');
+      const own = await ownLimits();
+      const across = DeltaMath.ringSize(+max[1]);
+      const text = DeltaMath.ringGcode({ bedRadius: +max[1], nozzle, bed, ...own });
+      const name = `calibration_ring_${across}mm.gcode`;
+      const r = await fetch('/api/gcode/upload?name=' + name, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: text });
+      if (!r.ok) throw new Error('The ring could not be saved to the dongle.');
+      window.dispatchEvent(new CustomEvent('angleros:files-changed', { detail: { name } }));
+      run++;
+      say(`Saved as ${name}. Print it from the Dashboard.`);
+    });
   }
 
   function start() {
@@ -210,16 +245,18 @@
   const two = (v) => (Math.abs(v) < 0.005 ? 0 : v).toFixed(2);
 
   function compute() {
-    const size = parseFloat(el.size.value), mx = parseFloat(el.mx.value), my = parseFloat(el.my.value);
-    const given = [mx, my].filter((v) => v > 0);
-    let part = null, warn = '';
-    if (given.length && size > 0) {
-      const measured = given.reduce((a, b) => a + b, 0) / given.length;
-      if (Math.abs(measured / size - 1) > 0.05) warn = 'The measured width is more than 5% off, so it was not used. Check the numbers.';
-      else part = { size, measured };
-    }
+    const across = DeltaMath.ringSize(bedRadius), given = [...widths].map((i) => parseFloat(i.value));
+    const middle = [0, 2, 4].map((i) => (given[i] + given[i + 1]) / 2);
+    let ring = null, warn = '';
+    if (given.every((v) => v > 0)) {
+      if ([0, 2, 4].some((i) => given[i] - given[i + 1] < 2 || given[i] - given[i + 1] > 6) || middle.some((v) => Math.abs(v / across - 1) > 0.25)) {
+        warn = `The ring measurements can't be right, so they were not used. Expect about ${across + 2} mm outside and ${across - 2} mm inside.`;
+      } else ring = { across, widths: middle };
+    } else if (given.some((v) => v > 0)) warn = 'Fill in all six ring measurements to use them.';
     const level = el.height.checked ? 0 : touched[0][2];
-    fit = DeltaMath.calibrate(old, touched, level, part);
+    el.keep.disabled = !!ring;
+    fit = DeltaMath.fit(old, touched, level, ring || (el.keep.checked ? 'keep' : 'flat'));
+    el.shape.textContent = '';
     if (!fit) {
       el.table.textContent = '';
       el.flat.textContent = '';
@@ -229,7 +266,7 @@
     }
     const g = fit.geometry;
     const rows = [
-      ['Arm length', old.rod, g.rod, 'mm'], ['Delta radius', old.radius, g.radius, 'mm'], ['Height', old.height, g.height, 'mm'],
+      ...'ABC'.split('').map((n, i) => ['Arm length ' + n, old.rod + old.arm[i], g.rod + g.arm[i], 'mm']), ['Delta radius', old.radius, g.radius, 'mm'], ['Height', old.height, g.height, 'mm'],
       ...'ABC'.split('').map((n, i) => ['Endstop ' + n, old.endstop[i], g.endstop[i], 'mm']),
       ...'ABC'.split('').map((n, i) => ['Tower ' + n + ' angle', old.tower[i], g.tower[i], '\u00b0']),
     ];
@@ -241,20 +278,30 @@
       tr.classList.toggle('cal-changed', two(a) !== two(b));
     });
     const zs = touched.map((t) => t[2]);
-    const worst = fit.errors.reduce((m, e, i) => (Math.abs(e) > Math.abs(fit.errors[m]) ? i : m), 0);
+    const worst = fit.bumps.reduce((m, e, i) => (Math.abs(e) > Math.abs(fit.bumps[m]) ? i : m), 0);
     el.flat.textContent = `Height difference across the bed: ${two(Math.max(...zs) - Math.min(...zs))} mm now, about ${two(Math.max(...fit.errors) - Math.min(...fit.errors))} mm with the new settings.`;
-    if (Math.abs(fit.errors[worst]) > 0.08) warn = `The reading at ${LABELS[worst]} does not fit the others. Consider measuring again.`;
+    if (warn) { /* already set: the ring numbers need attention first */ }
+    else if (Math.abs(fit.bumps[worst]) > 0.08) warn = `The reading at ${LABELS[worst]} does not fit the others. Consider measuring again.`;
+    else if (fit.widthErrors.some((e) => Math.abs(e) > 0.15)) warn = 'The ring measurements do not fit the bed heights well. Check them.';
+    else if (Math.abs(g.rod - old.rod) > 0.8) warn = `This only works out if the arms are about ${g.rod.toFixed(1)} mm, not ${old.rod.toFixed(1)} mm. Measure one from joint center to joint center before saving.`;
     else if (Math.abs(g.radius - old.radius) > 5 || g.tower.some((t) => Math.abs(t) > 3)) warn = warn || 'These are large changes. Measure again if they surprise you.';
+    if (ring || el.keep.checked) {
+      const d = fit.dish;
+      el.shape.textContent = Math.abs(d) < 0.06 ? 'The bed looks flat.'
+        : `The bed looks ${two(Math.abs(d))} mm ${d > 0 ? 'higher' : 'lower'} near the edge than in the center.` +
+          (ring ? (Math.abs(d) > 0.12 ? ' A flat plate on top would fix that; calibration cannot.' : '')
+            : ' Either it is not flat, or the radius is wrong. The test ring shows which.');
+    }
     el.warn.textContent = warn;
     refresh();
   }
 
   async function store(g) {
     // Reload first, so limits left behind by a print aren't stored too.
-    await ask(['M501', `M665 L${two(g.rod)} R${two(g.radius)} H${two(g.height)} X${two(g.tower[0])} Y${two(g.tower[1])} Z${two(g.tower[2])}`,
+    await ask(['M501', `M665 L${two(g.rod)} R${two(g.radius)} H${two(g.height)} X${two(g.tower[0])} Y${two(g.tower[1])} Z${two(g.tower[2])} A${two(g.arm[0])} B${two(g.arm[1])} C${two(g.arm[2])}`,
       `M666 X${two(g.endstop[0])} Y${two(g.endstop[1])} Z${two(g.endstop[2])}`, 'M500'], /Settings Stored/, 12, 'saving');
     const now = await readSettings();
-    const flat = (s) => [s.rod, s.radius, s.height, ...s.tower, ...s.endstop];
+    const flat = (s) => [s.rod, ...s.arm, s.radius, s.height, ...s.tower, ...s.endstop];
     if (!near(flat(now), flat(g), 0.011)) throw new Error('The printer did not keep the new settings. Read them again before printing.');
     say('Saved. Homing...');
     await home();
@@ -266,6 +313,7 @@
     during('Saving to the printer...', async () => {
       await store(g);
       previous = before;
+      widths.forEach((i) => { i.value = ''; });  // that ring was printed with the old settings
       fit = null;
       touched = [];
       show('intro');
@@ -308,6 +356,7 @@
     const blocked = !connected ? 'Waiting for the dongle.' : printing ? 'Wait for the print to finish.'
       : unsavedZ ? 'Save the Z offset on the Dashboard first.' : '';
     el.start.disabled = busy || !!blocked;
+    el.ring.disabled = busy || !!blocked;
     el.undo.hidden = !previous;
     el.undo.disabled = busy || !!blocked;
     if (blocked && !busy && !el.intro.hidden) say(blocked);
@@ -340,6 +389,7 @@
     refresh();
   });
   el.start.addEventListener('click', start);
+  el.ring.addEventListener('click', makeRing);
   el.again.addEventListener('click', start);
   el.next.addEventListener('click', next);
   el.back.addEventListener('click', back);
@@ -348,7 +398,7 @@
   el.undo.addEventListener('click', undo);
   el.discard.addEventListener('click', discard);
   jogs.forEach((b) => b.addEventListener('click', () => jog(+b.dataset.cal)));
-  ['height', 'size', 'mx', 'my'].forEach((k) => el[k].addEventListener('input', () => { if (touched.length === pts.length) compute(); }));
+  [el.height, el.keep, ...widths].forEach((i) => i.addEventListener('input', () => { if (pts.length && touched.length === pts.length) compute(); }));
   show('intro');
   refresh();
 })();

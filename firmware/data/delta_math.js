@@ -1,6 +1,7 @@
 // Delta geometry for the guided calibration, matching Marlin's delta.cpp.
-// A geometry is { rod, radius, height, endstop: [a,b,c], tower: [a,b,c] }, as in
-// M665 L/R/H/X/Y/Z and M666 X/Y/Z. No page access here, so Node can test it.
+// A geometry is { rod, arm: [a,b,c], radius, height, endstop: [a,b,c],
+// tower: [a,b,c] }, as in M665 L/A/B/C/R/H/X/Y/Z and M666 X/Y/Z; `arm` is what
+// each tower's arms add to `rod`. No page access here, so Node can test it.
 
 (function (root) {
   const TOWER_DEG = [210, 330, 90];  // front left, front right, back
@@ -10,8 +11,11 @@
     return TOWER_DEG.map((d, i) => [Math.cos(rad(d + g.tower[i])) * g.radius, Math.sin(rad(d + g.tower[i])) * g.radius]);
   }
 
+  const arms = (g) => g.arm.map((a) => g.rod + a);
+
   function carriages(g, [x, y, z]) {
-    return towers(g).map(([tx, ty]) => z + Math.sqrt(g.rod * g.rod - (tx - x) ** 2 - (ty - y) ** 2));
+    const l = arms(g);
+    return towers(g).map(([tx, ty], i) => z + Math.sqrt(l[i] ** 2 - (tx - x) ** 2 - (ty - y) ** 2));
   }
 
   // Nozzle position for three carriage heights: where three spheres meet.
@@ -24,17 +28,18 @@
     const p13 = sub(t[2], t[0]), i = dot(ex, p13), rest = sub(p13, mul(ex, i));
     const j = Math.sqrt(dot(rest, rest)), ey = mul(rest, 1 / j);
     const ez = [ex[1] * ey[2] - ex[2] * ey[1], ex[2] * ey[0] - ex[0] * ey[2], ex[0] * ey[1] - ex[1] * ey[0]];
-    const x = d / 2, y = (i * i + j * j) / 2 / j - i * x / j;
-    const z = Math.sqrt(g.rod * g.rod - x * x - y * y);
+    const l = arms(g).map((v) => v * v);
+    const x = (l[0] - l[1] + d * d) / 2 / d, y = (l[0] - l[2] + i * i + j * j) / 2 / j - i * x / j;
+    const z = Math.sqrt(l[0] - x * x - y * y);
     return t[0].map((v, k) => v + ex[k] * x + ey[k] * y - ez[k] * z);
   }
 
   // Homing leaves each carriage at its switch plus its endstop offset, and calls
   // that (0, 0, height). So this is the carriage height measured from the switch,
   // which stays the same whatever the settings say.
-  const atHome = (g) => g.height + Math.sqrt(g.rod * g.rod - g.radius * g.radius);
-  const toSwitch = (g, c) => c.map((v, i) => v - atHome(g) + g.endstop[i]);
-  const fromSwitch = (g, q) => q.map((v, i) => v - g.endstop[i] + atHome(g));
+  const atHome = (g) => arms(g).map((l) => g.height + Math.sqrt(l * l - g.radius * g.radius));
+  const toSwitch = (g, c) => { const h = atHome(g); return c.map((v, i) => v - h[i] + g.endstop[i]); };
+  const fromSwitch = (g, q) => { const h = atHome(g); return q.map((v, i) => v - g.endstop[i] + h[i]); };
 
   // Where the nozzle really is when a printer that is really `real` is told to
   // go to `p` using the settings `set`.
@@ -56,36 +61,90 @@
     return m.map((r, i) => r[n] / r[i]);
   }
 
-  // The bed is flat, so with the right settings every touch point has the same
-  // Z. `touches` are the [x, y, z] commanded when the paper dragged; `level` is
-  // the Z they should all have had.
-  function fitFlat(set, touches, level, rod) {
-    const measured = touches.map((p) => toSwitch(set, carriages(set, p)));
-    const base = { rod, radius: set.radius, height: set.height, endstop: [...set.endstop], tower: [...set.tower] };
-    const make = (v) => ({
-      ...base,
-      height: base.height + v[2],
-      endstop: [base.endstop[0] + v[0], base.endstop[1] + v[1], base.endstop[2]],
-      radius: base.radius + v[3],
-      tower: [base.tower[0] + v[4], base.tower[1] + v[5], base.tower[2]],
+  // The test ring is a hexagon with one side facing each tower. Its width toward
+  // tower i is the distance between that side and the opposite one, taken at the
+  // middle of the wall. `across` is what that distance should be.
+  const RING_DEG = TOWER_DEG;
+  function ringWidths(real, set, across) {
+    const corner = (deg) => actual(real, set, [across / Math.sqrt(3) * Math.cos(rad(deg)), across / Math.sqrt(3) * Math.sin(rad(deg)), 3]);
+    return RING_DEG.map((d) => {
+      const [a, b, c, e] = [d - 30, d + 30, d + 150, d + 210].map(corner);
+      const along = [b[0] - a[0] + c[0] - e[0], b[1] - a[1] + c[1] - e[1]], len = Math.hypot(...along);
+      return Math.abs(((a[0] + b[0] - c[0] - e[0]) * along[1] - (a[1] + b[1] - c[1] - e[1]) * along[0]) / 2 / len);
     });
-    const errors = (g) => measured.map((q) => nozzle(g, fromSwitch(g, q))[2] - level);
-    let v = [0, 0, 0, 0, 0, 0];
-    for (let pass = 0; pass < 30; pass++) {
-      const e = errors(make(v));
+  }
+
+  // Finds the settings that explain the measurements. `touches` are the
+  // [x, y, z] commanded when the paper dragged; `level` is where the bed's
+  // center really is. A dished bed and a wrong radius look the same to the paper
+  // test, so what can be found depends on what else is known:
+  //   ring   { across, widths } of a ring printed with the settings `set`. Its
+  //          size gives the radius and angles, and the heights the bed's shape.
+  //          The arm length in `set` must be about right.
+  //   'keep' trust radius, arms and angles; find only the tilt and bed shape.
+  //   'flat' trust the bed to be flat; find radius and angles from the heights.
+  const HEIGHT_ERR = 0.03, WIDTH_ERR = 0.06;    // mm, how well people measure
+  const ANGLE_USUAL = 1.5, ROD_ERR = 0.4, ARM_USUAL = 0.3, DISH_USUAL = 0.5;
+  function fit(set, touches, level, how) {
+    const ring = typeof how === 'object' ? how : null;
+    const measured = touches.map((p) => toSwitch(set, carriages(set, p)));
+    const edge = Math.max(...touches.map((p) => Math.hypot(p[0], p[1])));
+    const far = touches.map((p) => (Math.hypot(p[0], p[1]) / edge) ** 2);
+    // v: endstop A and B, height; then dish, radius, angles A and B, arms.
+    const slot = ring ? { dish: 3, radius: 4, angle: 5, rod: 7 } : how === 'keep' ? { dish: 3 } : { radius: 3, angle: 4 };
+    const at = (v, name, k) => (name in slot ? v[slot[name] + (k || 0)] : 0);
+    const make = (v) => ({
+      rod: set.rod + at(v, 'rod'),
+      arm: ring ? [set.arm[0] + v[8], set.arm[1] + v[9], set.arm[2] - v[8] - v[9]] : [...set.arm],
+      radius: set.radius + at(v, 'radius'),
+      height: set.height + v[2],
+      endstop: [set.endstop[0] + v[0], set.endstop[1] + v[1], set.endstop[2]],
+      tower: [set.tower[0] + at(v, 'angle'), set.tower[1] + at(v, 'angle', 1), set.tower[2]],
+    });
+    const heights = (g) => measured.map((q) => nozzle(g, fromSwitch(g, q))[2] - level);
+    const bumps = (v) => heights(make(v)).map((x, i) => x - at(v, 'dish') * far[i]);
+    const errors = (v) => {
+      const g = make(v), e = bumps(v).map((x) => x / HEIGHT_ERR);
+      if (!ring) return e;
+      ringWidths(g, set, ring.across).forEach((w, i) => e.push((w - ring.widths[i]) / WIDTH_ERR));
+      // Several mixes of errors explain the same measurements almost equally
+      // well; prefer the one with the smallest build errors.
+      e.push(v[3] / DISH_USUAL, v[7] / ROD_ERR, v[8] / ARM_USUAL, v[9] / ARM_USUAL, (v[8] + v[9]) / ARM_USUAL,
+        (g.tower[0] - g.tower[2]) / ANGLE_USUAL, (g.tower[1] - g.tower[2]) / ANGLE_USUAL);
+      return e;
+    };
+    const cost = (e) => e.reduce((t, x) => t + x * x, 0);
+    let v = new Array(ring ? 10 : how === 'keep' ? 4 : 6).fill(0), e = errors(v);
+    for (let pass = 0; pass < 60; pass++) {
       const jac = v.map((_, k) => {
-        const h = 1e-4, w = [...v];
-        w[k] += h;
-        return errors(make(w)).map((x, i) => (x - e[i]) / h);
+        const w = [...v];
+        w[k] += 1e-4;
+        return errors(w).map((x, i) => (x - e[i]) / 1e-4);
       });
-      const ata = jac.map((r, i) => jac.map((s, k) => r.reduce((t, x, n) => t + x * s[n], 0) + (i === k ? 1e-9 : 0)));
+      const ata = jac.map((r, i) => jac.map((s, k) => r.reduce((t, x, n) => t + x * s[n], 0) + (i === k ? 1e-7 : 0)));
       const step = solveLinear(ata, jac.map((r) => -r.reduce((t, x, n) => t + x * e[n], 0)));
-      if (!step || step.some((x) => !Number.isFinite(x))) return null;
-      v = v.map((x, i) => x + step[i]);
-      if (Math.max(...step.map(Math.abs)) < 1e-7) break;
+      if (!step || !step.every(Number.isFinite)) return null;
+      // Shorten the step until it helps; big corrections overshoot otherwise.
+      let k = 1, w, f;
+      for (; k > 1e-4; k /= 2) {
+        w = v.map((x, i) => x + step[i] * k);
+        f = errors(w);
+        if (f.every(Number.isFinite) && cost(f) <= cost(e) + 1e-12) break;
+      }
+      if (k <= 1e-4) break;
+      v = w;
+      e = f;
+      if (Math.max(...step.map((x) => Math.abs(x * k))) < 1e-7) break;
     }
-    const g = make(v), e = errors(g);
-    return e.every(Number.isFinite) ? { geometry: normalize(g), errors: e } : null;
+    const g = make(v);
+    if (!e.every(Number.isFinite)) return null;
+    return {
+      geometry: normalize(g),
+      errors: heights(g),       // of the nozzle path against the real bed
+      dish: at(v, 'dish'),      // how much higher the bed is at the outer points
+      bumps: bumps(v),          // what neither tilt nor dish explains
+      widthErrors: ring ? ringWidths(g, set, ring.across).map((w, i) => w - ring.widths[i]) : [],
+    };
   }
 
   // Marlin only accepts endstop offsets <= 0, and ignores ones shorter than a
@@ -97,38 +156,72 @@
     return { ...g, endstop: g.endstop.map((e) => e + shift), height: g.height + shift };
   }
 
-  // How wide a part centered on the bed really is, if the printer is `real`.
-  function widthOf(real, set, size) {
-    const h = size / 2;
-    const at = (x, y) => actual(real, set, [x, y, 5]);
-    return ((at(h, 0)[0] - at(-h, 0)[0]) + (at(0, h)[1] - at(0, -h)[1])) / 2;
-  }
-
-  // part: optional { size, measured } for a part printed with the settings `set`.
-  // The paper test can't tell arm length from radius, but a printed width can.
-  function calibrate(set, touches, level, part) {
-    if (!part) return fitFlat(set, touches, level, set.rod);
-    const miss = (rod) => {
-      const fit = fitFlat(set, touches, level, rod);
-      return fit ? widthOf(fit.geometry, set, part.size) - part.measured : NaN;
-    };
-    let a = set.rod, b = set.rod * (part.measured / part.size || 1);
-    if (Math.abs(b - a) < 0.01) b = a + 0.1;
-    let fa = miss(a), fb = miss(b);
-    for (let i = 0; i < 25 && Math.abs(fb) > 1e-6; i++) {
-      if (!Number.isFinite(fa) || !Number.isFinite(fb) || Math.abs(fb - fa) < 1e-12) return null;
-      const c = b - fb * (b - a) / (fb - fa);
-      [a, fa, b, fb] = [b, fb, c, miss(c)];
-    }
-    if (!(Math.abs(fb) < 1e-4) || Math.abs(b / set.rod - 1) > 0.1) return null;
-    return fitFlat(set, touches, level, b);
-  }
-
   // Center, then around the bed: in front of each tower and opposite each one.
   function points(radius) {
     const ring = [210, 270, 330, 30, 90, 150].map((d) => [radius * Math.cos(rad(d)), radius * Math.sin(rad(d))]);
     return [[0, 0], ...ring].map((p) => p.map((v) => Math.round(v * 100) / 100 + 0));
   }
 
-  root.DeltaMath = { calibrate, points, actual, carriages, nozzle, widthOf };
+  // ---- Test ring ----
+  const SLOW_HOME = 'M203 X20 Y20 Z20';
+  const LINE = 0.45, LOOPS = 4, FIRST = 0.2, LAYER = 0.25, RING_HEIGHT = 5;
+
+  // Width between the middles of opposite walls, in 5 mm steps, to suit the bed.
+  function ringSize(bedRadius) {
+    return Math.min(120, Math.max(20, Math.floor((bedRadius * 0.83 - 1.6) * Math.sqrt(3) / 5) * 5));
+  }
+
+  // o: { bedRadius, nozzle, bed, before: [lines], after: [lines] }. `after` puts
+  // back this printer's own limits, including M203.
+  function ringGcode(o) {
+    const across = ringSize(o.bedRadius), out = [];
+    let x = 0, y = 0;
+    const flow = (h) => (h * (LINE - h) + Math.PI * h * h / 4) / (Math.PI * 1.75 * 1.75 / 4);
+    const go = (px, py) => { out.push(`G1 X${px.toFixed(3)} Y${py.toFixed(3)} F3600`); x = px; y = py; };
+    const hexagon = (width, h, feed) => {
+      const at = (k) => [width / Math.sqrt(3) * Math.cos(rad(60 * k)), width / Math.sqrt(3) * Math.sin(rad(60 * k))];
+      go(...at(0));
+      for (let k = 1; k <= 6; k++) {
+        const [px, py] = at(k), d = Math.hypot(px - x, py - y);
+        out.push(`G1 X${px.toFixed(3)} Y${py.toFixed(3)} E${(d * flow(h)).toFixed(5)} F${feed}`);
+        x = px; y = py;
+      }
+    };
+    out.push(`; AnglerOS calibration ring, ${across} mm between wall middles`, 'G21', 'G90', 'M83', ...o.before, 'M107');
+    if (o.bed > 0) out.push(`M140 S${o.bed}`);
+    // Home slowly, then allow the usual travel speed.
+    out.push(SLOW_HOME, 'G28', 'G1 Z30 F1200', 'M203 X150 Y150 Z150');
+    if (o.bed > 0) out.push(`M190 S${o.bed}`);
+    out.push(`M109 S${o.nozzle}`, 'G1 E-0.8 F1500', ';TYPE:Skirt');
+    go(across / 4, 0);
+    out.push('G1 Z5 F1200', `G1 Z${FIRST} F300`, 'G1 E6 F60');
+    for (let k = 0; k < 3; k++) hexagon(across / 2 - 2 * LINE * k, 0.24, 900);
+    out.push('G1 E-0.8 F1500', 'G1 Z1 F600');
+    const layers = 1 + Math.round((RING_HEIGHT - FIRST) / LAYER);
+    for (let l = 0; l < layers; l++) {
+      const first = l === 0, h = first ? 0.24 : LAYER;
+      const width = (k) => across + 2 * LINE * (k - (LOOPS - 1) / 2);
+      if (first) {
+        go(width(-4) / Math.sqrt(3), 0);
+        out.push(`G1 Z${FIRST} F300`, 'G1 E0.8 F1500', ';TYPE:Skirt');
+        for (let k = -4; k < 0; k++) hexagon(width(k), h, 900);
+      } else {
+        out.push(`G1 Z${(FIRST + LAYER * l).toFixed(3)} F600`);
+      }
+      out.push(';TYPE:Outer wall');
+      if (l === 1) out.push('M106 S128');
+      if (l === 2) out.push('M106 S255');
+      for (let k = 0; k < LOOPS; k++) hexagon(width(k), h, first ? 900 : k === LOOPS - 1 ? 1200 : 1500);
+      if (first) {  // a thin brim, so the corners don't lift
+        out.push(';TYPE:Skirt');
+        for (let k = LOOPS; k < LOOPS + 2; k++) hexagon(width(k), h, 900);
+      }
+    }
+    out.push('G1 E-1.5 F1500', 'M104 S0');
+    if (o.bed > 0) out.push('M140 S0');
+    out.push('G1 Z30 F1200', 'M107', SLOW_HOME, 'G28', ...o.after);
+    return out.join('\n') + '\n';
+  }
+
+  root.DeltaMath = { ringSize, ringGcode, fit, points, actual, carriages, nozzle, ringWidths };
 })(typeof window === 'undefined' ? globalThis : window);

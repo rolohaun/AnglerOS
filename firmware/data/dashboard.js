@@ -641,6 +641,11 @@
     });
   }
 
+  window.addEventListener('angleros:files-changed', (e) => {
+    GcodePreview.forget(e.detail.name);
+    loadFiles();
+  });
+
   window.addEventListener('angleros:status', (e) => {
     const s = e.detail || {};
     updateJob(s.print);
