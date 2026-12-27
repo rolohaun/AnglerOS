@@ -224,7 +224,7 @@
   // follows every command of a print. A typed M105 still shows its answer.
   let tempAsked = 0;
   function isTempNoise(line) {
-    if (/^\s*ok\s*$/.test(line)) return true;
+    if (/^\s*(ok|calibration-\d+)\s*$/.test(line)) return true;
     if (!/^\s*(ok\s+)?T\d?:\s*-?[\d.]+/.test(line)) return false;
     if (Date.now() - tempAsked > 3000) return true;
     tempAsked = 0;

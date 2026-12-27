@@ -36,16 +36,23 @@
     refresh();
   });
 
-  function send(line) {
-    window.dispatchEvent(new CustomEvent('angleros:send-gcode', { detail: { line } }));
+  function send(line, silent) {
+    window.dispatchEvent(new CustomEvent('angleros:send-gcode', { detail: { line, silent } }));
   }
 
+  // Marlin also reports things nobody asked for: G28 ends with a position, M501
+  // lists every setting. The printer echoes a marker first, and only what comes
+  // after it counts as the answer.
+  let asked = 0;
   function ask(lines, pattern, seconds, what) {
     return new Promise((resolve, reject) => {
+      const marker = 'calibration-' + (++asked);
+      let heard = false;
       const done = () => { waiters.delete(w); clearTimeout(timer); };
       const w = {
         line: (text) => {
-          const m = text.match(pattern);
+          if (text.trim() === marker) { heard = true; return; }
+          const m = heard && text.match(pattern);
           if (m) { done(); resolve(m); }
           else if (/Unknown command: "M66[56]"/.test(text)) w.fail('This only works on delta printers.');
           else if (/Printer halted|kill\(\)|Homing Failed/i.test(text)) w.fail('The printer stopped: ' + text);
@@ -54,7 +61,8 @@
       };
       const timer = setTimeout(() => w.fail('No answer from the printer (' + what + ').'), seconds * 1000);
       waiters.add(w);
-      lines.forEach(send);
+      send('M118 ' + marker, true);
+      lines.forEach((l) => send(l));
     });
   }
 
@@ -73,7 +81,7 @@
     const g1 = `G1 X${p[0].toFixed(2)} Y${p[1].toFixed(2)} Z${p[2].toFixed(2)} F${feed}`;
     // The bed can be a little below Z 0 until this is done, and Marlin would stop there.
     const lines = p[2] < 0 ? ['M211 S0', 'G90', g1, 'M211 S' + softEndstops] : ['G90', g1];
-    lines.forEach(send);
+    lines.forEach((l) => send(l));
     const now = await position();
     if (!near(now, p, 0.03)) throw new Error('The printer did not reach the requested position. Start again.');
     at = p;
