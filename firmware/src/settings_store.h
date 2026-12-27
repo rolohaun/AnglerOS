@@ -10,3 +10,6 @@ struct WifiCreds {
 // Returns true if a non-empty SSID was stored.
 bool settingsLoadWifi(WifiCreds &out);
 void settingsSaveWifi(const String &ssid, const String &pass);
+
+bool settingsLoadCool();  // cool running; on unless turned off
+void settingsSaveCool(bool on);

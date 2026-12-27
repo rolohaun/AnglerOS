@@ -10,6 +10,7 @@
 #include <mutex>
 
 #include "build_info.h"
+#include "power.h"
 #include "print_job.h"
 #include "printer_state.h"
 
@@ -180,6 +181,7 @@ static void installTask(void *) {
 
 static const char *startTask(TaskFunction_t task, State state) {
   const State before = s_state;
+  powerNoteActivity();
   fail(nullptr);
   s_state = state;
   if (xTaskCreatePinnedToCore(task, "updater", 10240, nullptr, 1, nullptr, 0) == pdPASS) return nullptr;

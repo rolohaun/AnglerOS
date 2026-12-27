@@ -5,6 +5,7 @@
 #include "storage_metrics.h"
 #include "flash_led.h"
 #include "gcode_store.h"
+#include "power.h"
 #include "print_job.h"
 #include "printer_state.h"
 #include "updater.h"
@@ -60,6 +61,9 @@ static void handleStatus(AsyncWebServerRequest *req) {
   doc["psram_total"] = ESP.getPsramSize();
   doc["cpu_load"] = systemCpuLoadPercent();
   doc["cpu_freq_mhz"] = getCpuFrequencyMhz();
+  if (!isnan(powerChipTemp())) doc["chip_temp"] = roundf(powerChipTemp() * 10) / 10;
+  doc["cool"] = powerCool();
+  doc["wifi_resting"] = powerWifiResting();
   doc["uptime"] = (uint32_t)(millis() / 1000);
   doc["printer_available"] = printerLinkAvailable();
   doc["printer_link"] = printerLinkActive();
@@ -201,6 +205,7 @@ static void uploadBegin(AsyncWebServerRequest *req, const String &filename,
 
 static void handleGcodeUploadChunk(AsyncWebServerRequest *req, String filename,
                                    size_t index, uint8_t *data, size_t len, bool final) {
+  powerNoteActivity();
   if (index == 0) uploadBegin(req, filename, req->contentLength());
   if (s_upload.owner != req) return;
   uploadWrite(data, len);
@@ -209,6 +214,7 @@ static void handleGcodeUploadChunk(AsyncWebServerRequest *req, String filename,
 
 static void handleGcodeUploadBody(AsyncWebServerRequest *req, uint8_t *data,
                                   size_t len, size_t index, size_t total) {
+  powerNoteActivity();
   if (index == 0) {
     uploadBegin(req, req->hasParam("name") ? req->getParam("name")->value() : "upload.gcode",
                 total);
@@ -390,6 +396,7 @@ void webServerTick() {
 static void onWsEvent(AsyncWebSocket *, AsyncWebSocketClient *, AwsEventType type,
                       void *arg, uint8_t *data, size_t len) {
   if (type != WS_EVT_DATA) return;
+  powerNoteActivity();
   AwsFrameInfo *info = (AwsFrameInfo *)arg;
   if (!(info->final && info->index == 0 && info->len == len)) return;
   if (info->opcode != WS_TEXT) return;
@@ -497,7 +504,21 @@ void webServerBegin(const char *fwVersion) {
   server.addHandler(&ws);
   printerLinkOnLine(&broadcastPrinterLine);
 
+  // Open pages poll the status all the time; anything else is someone using it.
+  server.addMiddleware([](AsyncWebServerRequest *req, ArMiddlewareNext next) {
+    if (req->url() != "/api/status") powerNoteActivity();
+    next();
+  });
+
   server.on("/api/status", HTTP_GET, handleStatus);
+  server.on("/api/power", HTTP_POST, [](AsyncWebServerRequest *req) {
+    if (!req->hasParam("cool", true)) {
+      sendError(req, 400, "cool required");
+      return;
+    }
+    powerSetCool(postParamIsTrue(req, "cool"));
+    sendOk(req);
+  });
   server.on("/api/wifi", HTTP_POST, handleWifiSave);
   server.on("/api/flash", HTTP_GET, handleFlashStatus);
   server.on("/api/flash", HTTP_POST, handleFlashSave);

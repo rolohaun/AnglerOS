@@ -217,11 +217,40 @@
     return formatBytes(used) + ' used / ' + formatBytes(total) + ' total';
   }
 
+  const coolToggle = document.getElementById('cool-toggle');
+  let coolBusy = false;
+
+  function showCool(on) {
+    coolToggle.disabled = false;
+    coolToggle.setAttribute('aria-pressed', on);
+    coolToggle.textContent = 'Cool running: ' + (on ? 'on' : 'off');
+  }
+
+  coolToggle.addEventListener('click', async () => {
+    const on = coolToggle.getAttribute('aria-pressed') !== 'true';
+    coolBusy = true;
+    coolToggle.disabled = true;
+    try {
+      const r = await fetch('/api/power', { method: 'POST', body: new URLSearchParams({ cool: on }) });
+      if (!r.ok) throw new Error(r.status);
+      showCool(on);
+    } catch (e) {
+      showCool(!on);
+      setText('sys-temp-note', 'Not changed: could not reach the dongle');
+    }
+    coolBusy = false;
+  });
+
   function updateSystem(s) {
     const cpu = Number.isFinite(s.cpu_load) ? s.cpu_load : 0;
     setText('sys-cpu', cpu + '%');
     setMeter('sys-cpu-bar', cpu);
     setText('sys-cpu-note', s.cpu_freq_mhz ? 'Loop-load estimate at ' + s.cpu_freq_mhz + ' MHz' : 'Loop-load estimate');
+
+    setText('sys-temp', Number.isFinite(s.chip_temp) ? s.chip_temp.toFixed(1) + ' \u00b0C' : '--');
+    if (typeof s.cool === 'boolean' && !coolBusy) showCool(s.cool);
+    if (s.cool) setText('sys-temp-note', s.wifi_resting ? 'Resting: the first click may take a moment' : 'Awake: rests 20 seconds after last use');
+    else setText('sys-temp-note', 'Full power all the time');
 
     const ramUsed = usedPercent(s.heap, s.heap_total);
     setText('sys-ram', ramUsed ? ramUsed + '% used' : formatBytes(s.heap) + ' free');

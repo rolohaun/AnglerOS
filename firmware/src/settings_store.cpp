@@ -19,3 +19,18 @@ void settingsSaveWifi(const String &ssid, const String &pass) {
   prefs.putString("pass", pass);
   prefs.end();
 }
+
+bool settingsLoadCool() {
+  Preferences prefs;
+  prefs.begin(NS, /*readOnly=*/true);
+  const bool on = prefs.getBool("cool", true);
+  prefs.end();
+  return on;
+}
+
+void settingsSaveCool(bool on) {
+  Preferences prefs;
+  prefs.begin(NS, /*readOnly=*/false);
+  prefs.putBool("cool", on);
+  prefs.end();
+}

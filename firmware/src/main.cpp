@@ -21,6 +21,7 @@
 #include "display.h"
 #include "z_offset.h"
 #include "updater.h"
+#include "power.h"
 #include "user_files.h"
 #include "build_info.h"
 
@@ -82,9 +83,8 @@ void setup() {
                   AP_SSID, WiFi.softAPIP().toString().c_str());
   }
 
-  // Modem sleep adds 100-300ms latency to every web request — the #1 cause of
-  // a sluggish UI. Costs some power; this board is mains-fed.
-  WiFi.setSleep(false);
+  // Decides when Wi-Fi may rest: always-on modem sleep makes the UI sluggish.
+  powerBegin();
 
   printerLinkBegin(PRINTER_BAUD);
   webServerBegin(ANGLEROS_VERSION);
@@ -101,6 +101,7 @@ void loop() {
   displayTick();
   webServerTick();
   updaterTick();
+  powerTick();
 
   if (webServerPendingRestart()) {
     Serial.println("[wifi] credentials saved, rebooting...");

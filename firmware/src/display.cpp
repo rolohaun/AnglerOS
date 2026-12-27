@@ -15,6 +15,7 @@ static const int8_t TFT_CS = 4;
 static const int8_t TFT_DC = 2;
 static const int8_t TFT_RST = 1;
 static const int8_t TFT_BACKLIGHT = 38;
+static const uint8_t BACKLIGHT_CHANNEL = 0;
 
 static const uint32_t TFT_SPI_HZ = 40000000;
 static const uint8_t TFT_X_GAP = 1;
@@ -193,8 +194,17 @@ void displayBegin() {
   put(boot.ip, "Starting...");
   render(boot);
 
-  digitalWrite(TFT_BACKLIGHT, LOW);
+  ledcSetup(BACKLIGHT_CHANNEL, 5000, 8);
+  ledcAttachPin(TFT_BACKLIGHT, BACKLIGHT_CHANNEL);
+  displaySetBacklight(100);
   s_ready = true;
+}
+
+void displaySetBacklight(uint8_t percent) {
+  static int shown = -1;
+  if (percent == shown) return;
+  shown = percent;
+  ledcWrite(BACKLIGHT_CHANNEL, 255 - 255 * min<int>(percent, 100) / 100);  // active-low
 }
 
 void displayTick() {
