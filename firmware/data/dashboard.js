@@ -245,9 +245,74 @@
   function parseTemps(line) {
     const h = line.match(/T:\s*(-?[\d.]+)\s*\/\s*(-?[\d.]+)/);
     const b = line.match(/B:\s*(-?[\d.]+)\s*\/\s*(-?[\d.]+)/);
-    if (h) { tHot.textContent = Math.round(h[1]); tHotSet.textContent = Math.round(h[2]); }
+    if (h) {
+      tHot.textContent = Math.round(h[1]);
+      tHotSet.textContent = Math.round(h[2]);
+      hotNow = +h[1];
+      hotTarget = +h[2];
+      updateExtruder();
+    }
     if (b) { tBed.textContent = Math.round(b[1]); tBedSet.textContent = Math.round(b[2]); }
   }
+
+  // ---- Hotend target ----
+  const heatInput = document.getElementById('heat-target');
+  document.getElementById('heat-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const t = Math.round(parseFloat(heatInput.value));
+    if (!(t >= 0 && t <= 300)) { appendLog('! hotend target must be 0 to 300', 'err'); return; }
+    send('M104 S' + t);
+    heatInput.blur();
+  });
+  document.getElementById('heat-off').addEventListener('click', () => send('M104 S0'));
+
+  // ---- Extruder ----
+  const COLD = 170;  // Marlin refuses to move filament below this
+  const exSpeed = document.getElementById('ex-speed');
+  const exStatus = document.getElementById('ex-status');
+  const exStop = document.getElementById('ex-stop');
+  const exButtons = [document.getElementById('ex-extrude'), document.getElementById('ex-retract')];
+  const exLengths = document.querySelectorAll('[data-emm]');
+  let hotNow = null, hotTarget = 0, exLength = 10, exTimer = 0;
+
+  try { exSpeed.value = +localStorage.getItem('angleros.extrude.speed') || exSpeed.value; } catch (e) { /* storage blocked */ }
+
+  function updateExtruder() {
+    const why = !ws || ws.readyState !== WebSocket.OPEN ? 'Not connected.'
+      : jobActive ? 'Not available during a print.'
+      : hotNow === null ? 'Waiting for the printer.'
+      : hotNow < COLD ? (hotTarget >= COLD ? `Heating: ${Math.round(hotNow)} of ${Math.round(hotTarget)} \u00b0C` : `Set the hotend to at least ${COLD} \u00b0C first.`)
+      : '';
+    exButtons.forEach((b) => { b.disabled = !!why || !!exTimer; b.hidden = !!exTimer; });
+    exStop.hidden = !exTimer;
+    if (!exTimer) exStatus.textContent = why;
+  }
+
+  function endExtrude() {
+    clearTimeout(exTimer);
+    exTimer = 0;
+    updateExtruder();
+  }
+
+  function extrude(sign) {
+    const speed = parseFloat(exSpeed.value);
+    if (!(speed >= 0.2 && speed <= 20)) { exStatus.textContent = 'Speed must be 0.2 to 20 mm/s.'; return; }
+    try { localStorage.setItem('angleros.extrude.speed', speed); } catch (e) { /* storage blocked */ }
+    // Relative just for this move, then back to Marlin's default.
+    ['M83', `G1 E${sign * exLength} F${Math.round(speed * 60)}`, 'M82'].forEach((l) => send(l));
+    const seconds = exLength / speed;
+    exStatus.textContent = `${sign > 0 ? 'Extruding' : 'Retracting'} ${exLength} mm, about ${Math.max(1, Math.round(seconds))} s`;
+    exTimer = setTimeout(endExtrude, seconds * 1000 + 500);
+    updateExtruder();
+  }
+
+  exLengths.forEach((b) => b.addEventListener('click', () => {
+    exLength = +b.dataset.emm;
+    exLengths.forEach((o) => o.setAttribute('aria-pressed', o === b));
+  }));
+  exButtons[0].addEventListener('click', () => extrude(1));
+  exButtons[1].addEventListener('click', () => extrude(-1));
+  exStop.addEventListener('click', () => { send('M410'); endExtrude(); });
 
   // No M105 polling here: the firmware polls the printer itself (and switches to
   // M155 auto-reports during a print) and broadcasts the replies to every client.
@@ -649,6 +714,7 @@
   window.addEventListener('angleros:status', (e) => {
     const s = e.detail || {};
     updateJob(s.print);
+    updateExtruder();
     zoPrinting = !!s.print && (s.print.state === 'printing' || s.print.state === 'paused');
     if (!zoBusy) updateZOffset(s.z_offset);
   });

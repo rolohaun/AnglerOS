@@ -91,6 +91,13 @@
                 <span><b id="t-bed-set">--</b> C</span>
               </div>
             </div>
+            <form id="heat-form" class="heat-form">
+              <label for="heat-target">Hotend target</label>
+              <input id="heat-target" type="number" min="0" max="300" step="1" inputmode="numeric" placeholder="205" />
+              <span>&deg;C</span>
+              <button class="btn-primary btn-sm" type="submit">Set</button>
+              <button id="heat-off" class="btn-secondary btn-sm" type="button">Off</button>
+            </form>
             <div class="temp-chart" aria-hidden="true">
               <span class="chart-line hotend-line"></span>
               <span class="chart-line bed-line"></span>
@@ -234,14 +241,21 @@
               <span><span class="widget-ico">E</span>Extruder</span>
               <span class="drag-handle" title="Drag panel">::</span>
             </div>
-            <div class="slider-row">
-              <span>Extrusion factor</span>
-              <b>100 %</b>
-            </div>
-            <div class="fake-slider"><span></span></div>
-            <div class="machine-grid">
-              <label>Pressure Advance <span>0 <b>s</b></span></label>
-              <label>Smooth Time <span>0.04 <b>s</b></span></label>
+            <div class="extrude-body">
+              <div class="extrude-row" role="group" aria-label="Filament length">
+                <button type="button" data-emm="1" aria-pressed="false">1</button>
+                <button type="button" data-emm="5" aria-pressed="false">5</button>
+                <button type="button" data-emm="10" aria-pressed="true">10</button>
+                <button type="button" data-emm="50" aria-pressed="false">50</button>
+                <span>mm</span>
+              </div>
+              <label class="extrude-speed">Speed <input id="ex-speed" type="number" min="0.2" max="20" step="0.1" value="1.5" inputmode="decimal" /> mm/s</label>
+              <div class="extrude-go">
+                <button id="ex-retract" class="btn-secondary" type="button" disabled>&#9650; Retract</button>
+                <button id="ex-extrude" class="btn-primary" type="button" disabled>&#9660; Extrude</button>
+                <button id="ex-stop" class="btn-secondary" type="button" hidden>Stop</button>
+              </div>
+              <small id="ex-status" class="muted" role="status"></small>
             </div>
           </section>
         </div>

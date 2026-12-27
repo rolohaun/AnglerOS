@@ -422,6 +422,14 @@ void webServerTick() {
   ws.cleanupClients();
 }
 
+// During a print the reply to this command must be counted, or the job would
+// take it for its own and send the next line early. An emergency stop gets no
+// reply, and neither does a comment.
+static void sendFromBrowser(const String &cmd) {
+  const bool answered = isalpha((unsigned char)cmd[0]) && !cmd.startsWith("M112");
+  if (!answered || !printJobInject(cmd.c_str())) printerLinkSend(cmd);
+}
+
 // A browser sent a G-code line — forward it to the printer. (The browser echoes
 // its own sent commands locally, so ws.textAll is only ever called from loop(),
 // avoiding a cross-task race on the socket.)
@@ -437,8 +445,8 @@ static void onWsEvent(AsyncWebSocket *, AsyncWebSocketClient *, AwsEventType typ
   msg.trim();
   if (!msg.length()) return;
   String first;
-  if (zOffsetBeforeCommand(msg.c_str(), first)) printerLinkSend(first);
-  printerLinkSend(msg);
+  if (zOffsetBeforeCommand(msg.c_str(), first)) sendFromBrowser(first);
+  sendFromBrowser(msg);
   zOffsetConsoleCommand(msg.c_str());
 }
 

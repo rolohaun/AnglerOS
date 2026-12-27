@@ -258,8 +258,7 @@ button { color: inherit; }
 .term-log,
 .macro-list,
 .light-panel,
-.slider-row,
-.fake-slider {
+.slider-row {
   background: transparent;
   border-left: 0;
   border-right: 0;
@@ -574,17 +573,6 @@ button { color: inherit; }
   border: 1px solid var(--border);
   border-radius: 6px;
   color: #fff;
-}
-.fake-slider {
-  padding: .55rem 1rem 1rem;
-  border-left: 0;
-  border-right: 0;
-}
-.fake-slider span {
-  display: block;
-  height: 4px;
-  border-radius: 999px;
-  background: linear-gradient(90deg, var(--accent) 50%, #4b515a 50%);
 }
 .light-panel {
   display: grid;
@@ -1221,3 +1209,27 @@ select { cursor: pointer; }
   .nav { overflow-x: auto; }
   .nav-item { flex: 0 0 auto; width: auto; white-space: nowrap; }
 }
+
+/* Hotend target and filament controls */
+.heat-form { display: flex; align-items: center; gap: .45rem; margin: .7rem 1rem; }
+.heat-form label { flex: 1; }
+.heat-form input { width: 74px; }
+.heat-form button { width: auto; margin: 0; }
+.extrude-body { display: grid; gap: .8rem; padding: .4rem 1rem 1rem; }
+.extrude-row, .extrude-go { display: flex; align-items: center; gap: .45rem; }
+.extrude-row button {
+  flex: 1;
+  min-height: 40px;
+  background: #1c2027;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.extrude-row button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+.extrude-speed { display: flex; align-items: center; gap: .5rem; }
+.extrude-speed input { width: 74px; }
+.extrude-go button { flex: 1; min-height: 42px; margin: 0; }
+.extrude-go button[hidden] { display: none; }
+.extrude-go button:disabled { opacity: .45; cursor: default; }
+#ex-status { min-height: 1.2em; }
