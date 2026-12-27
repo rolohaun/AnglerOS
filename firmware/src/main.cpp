@@ -19,8 +19,11 @@
 #include "print_job.h"
 #include "printer_state.h"
 #include "display.h"
+#include "z_offset.h"
+#include "updater.h"
+#include "user_files.h"
+#include "build_info.h"
 
-static const char *FW_VERSION = "0.1.0-dev";
 static const char *AP_SSID = "AnglerOS-Setup";
 static const uint32_t STA_TIMEOUT_MS = 15000;
 // Marlin's default BAUDRATE. Must match the printer serial port the T-Dongle wires
@@ -42,11 +45,10 @@ static bool connectSTA(const WifiCreds &c) {
 
 void setup() {
   Serial.begin(115200);
-  systemMetricsBegin();
   flashLedBegin();
   displayBegin();
   delay(200);
-  Serial.printf("\nAnglerOS %s booting...\n", FW_VERSION);
+  Serial.printf("\nAnglerOS %s booting...\n", ANGLEROS_VERSION);
 
   if (!LittleFS.begin(true)) {
     Serial.println("[fs] LittleFS mount failed");
@@ -56,13 +58,12 @@ void setup() {
 
   storageBegin();
   if (storageSdMounted()) {
-    Serial.printf("[sd] %s %llu / %llu bytes used\n", storageSdType(),
-                  (unsigned long long)storageSdUsed(),
-                  (unsigned long long)storageSdTotal());
+    Serial.printf("[sd] %s mounted\n", storageSdType());
   } else {
     Serial.printf("[sd] %s\n", storageSdStatus());
   }
   gcodeStoreBegin();
+  userFilesBegin();
 
   WifiCreds creds;
   bool connected = false;
@@ -86,17 +87,20 @@ void setup() {
   WiFi.setSleep(false);
 
   printerLinkBegin(PRINTER_BAUD);
-  webServerBegin(FW_VERSION);
+  webServerBegin(ANGLEROS_VERSION);
   Serial.println("[web] server started");
 }
 
 void loop() {
-  systemMetricsTick();
+  const uint32_t startUs = micros();
   storageMetricsTick();
   printerStateTick();
+  zOffsetTick();
   printerLinkPump();
   printJobPump();
   displayTick();
+  webServerTick();
+  updaterTick();
 
   if (webServerPendingRestart()) {
     Serial.println("[wifi] credentials saved, rebooting...");
@@ -104,7 +108,14 @@ void loop() {
     ESP.restart();
   }
 
-  // Briefly yield to core 1's scheduler; this still services the print job far
-  // faster than Marlin consumes lines.
-  delay(2);
+  if (updaterPendingRestart()) {
+    Serial.println("[update] installed, rebooting...");
+    ESP.restart();
+  }
+
+  systemMetricsAddBusy(micros() - startUs);
+
+  // Yield to core 1's scheduler. While streaming, every millisecond here is
+  // added to each command's round trip, so wait less; USB data ends it early.
+  printerLinkWait(printJobActive() ? 1 : 2);
 }

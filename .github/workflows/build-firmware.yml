@@ -1,7 +1,8 @@
 name: Build AnglerOS firmware & publish flasher
 
 # Builds the LILYGO T-Dongle-S3 firmware, merges it into one flashable image, and
-# publishes the ESP Web Tools browser flasher (pages/) to GitHub Pages.
+# publishes the ESP Web Tools browser flasher (pages/) to GitHub Pages. Dongles
+# already running AnglerOS install the same build over Wi-Fi.
 
 on:
   push:
@@ -9,6 +10,7 @@ on:
     paths:
       - 'firmware/**'
       - 'pages/**'
+      - 'scripts/**'
       - '.github/workflows/build-firmware.yml'
   workflow_dispatch:
 
@@ -34,19 +36,20 @@ jobs:
       - name: Install PlatformIO + esptool
         run: pip install --upgrade platformio "esptool>=4.7,<5"
 
-      - name: Compress web assets (served with Content-Encoding gzip)
-        run: python scripts/gzip_fs.py firmware/data
-
-      - name: Build firmware + LittleFS images (T-Dongle-S3)
+      - name: Build firmware (T-Dongle-S3)
         working-directory: firmware
-        run: |
-          pio run -e tdongles3
-          pio run -e tdongles3 -t buildfs
+        env:
+          ANGLEROS_BUILD: ${{ github.run_number }}
+        run: pio run -e tdongles3
 
       - name: Merge into single flash image
         run: |
           python scripts/merge_bin.py --env tdongles3 --chip esp32s3 --flash-size 16MB \
-            --fs-offset 0xc90000 --out pages/firmware/angleros-tdongles3.bin
+            --out pages/firmware/angleros-tdongles3.bin
+
+      # Dongles find this build through pages/firmware/update.json.
+      - name: Publish for over-the-air updates
+        run: python scripts/make_update.py --env tdongles3 --build ${{ github.run_number }}
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5

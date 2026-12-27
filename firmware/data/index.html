@@ -135,6 +135,26 @@
                 <button data-jog="Z-">Z-</button>
               </div>
             </div>
+            <div class="z-offset" id="z-offset">
+              <div class="z-offset-head">
+                <span>Z offset <small class="muted">fine-tune</small></span>
+                <strong id="zo-value">--</strong>
+              </div>
+              <div class="z-offset-row">
+                <span>Closer to bed</span>
+                <button type="button" data-zo="-0.05" disabled>&#9660; 0.05</button>
+                <button type="button" data-zo="-0.01" disabled>&#9660; 0.01</button>
+              </div>
+              <div class="z-offset-row">
+                <span>Away from bed</span>
+                <button type="button" data-zo="0.05" disabled>&#9650; 0.05</button>
+                <button type="button" data-zo="0.01" disabled>&#9650; 0.01</button>
+              </div>
+              <div class="z-offset-save">
+                <small id="zo-status" class="muted" role="status">Waiting for the printer.</small>
+                <button type="button" id="zo-save" class="btn-primary btn-sm" disabled>Save</button>
+              </div>
+            </div>
             <div class="jog-foot">
               <label>Step
                 <select id="jog-step">
@@ -224,6 +244,18 @@
       </section>
 
       <section class="view" id="view-updates">
+        <div class="update-toolbar">
+          <div>
+            <strong>AnglerOS update</strong>
+            <p id="fwu-version">Checking the installed version...</p>
+          </div>
+          <div class="update-actions">
+            <button id="fwu-check" class="btn-secondary" type="button">Check GitHub</button>
+            <button id="fwu-install" class="btn-primary" type="button" disabled>Install update</button>
+          </div>
+          <small id="fwu-status" class="muted" role="status"></small>
+          <div class="job-progress" id="fwu-progress" hidden><span id="fwu-bar" style="width:0%"></span></div>
+        </div>
         <div class="update-toolbar">
           <div>
             <strong>Runtime Marlin settings</strong>

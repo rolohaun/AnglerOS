@@ -20,6 +20,9 @@ $FlashHint  = '__FLASH_HINT__'
 $ConfigIni = @'
 __CONFIG_INI__
 '@
+$MarlinPatch = @'
+__MARLIN_PATCH__
+'@
 # ---------------------------------------------------------------------------
 
 Write-Host ""
@@ -98,6 +101,24 @@ if (-not (Test-Path $marlin)) {
   git clone --depth 1 --branch $MarlinRef https://github.com/MarlinFirmware/Marlin.git $marlin
   if ($LASTEXITCODE -ne 0) { throw "git clone failed." }
   Set-Content -Path $refMarker -Value $MarlinRef
+}
+
+# --- Apply the board's Marlin fix, if it has one ----------------------------
+# Apply a board's Marlin fix. Skipped if this clone already has it.
+function Apply-MarlinPatch {
+  param([string]$Repo, [string]$PatchFile)
+  $ErrorActionPreference = 'Continue'  # git reports failed checks on stderr
+  git -C $Repo apply --ignore-whitespace --reverse --check $PatchFile 2>$null
+  if ($LASTEXITCODE -eq 0) { Write-Host "Board fix already applied." -ForegroundColor Green; return }
+  git -C $Repo apply --ignore-whitespace $PatchFile 2>$null
+  if ($LASTEXITCODE -eq 0) { Write-Host "Applied the board fix to Marlin." -ForegroundColor Green; return }
+  Write-Host "WARNING: the board fix does not fit this Marlin version; building without it." -ForegroundColor Yellow
+  Write-Host "Saving settings (M500) may reset the board unless Marlin has fixed this itself." -ForegroundColor Yellow
+}
+if ($MarlinPatch.Trim()) {
+  $patchPath = Join-Path $work 'marlin.patch'
+  [System.IO.File]::WriteAllText($patchPath, $MarlinPatch.Replace("`r`n", "`n") + "`n")
+  Apply-MarlinPatch $marlin $patchPath
 }
 
 # --- Apply the embedded config (UTF-8, no BOM) -----------------------------

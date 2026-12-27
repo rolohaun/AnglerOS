@@ -7,6 +7,10 @@
 #include "gcode_store.h"
 #include "print_job.h"
 #include "printer_state.h"
+#include "updater.h"
+#include "user_files.h"
+#include "web_assets.h"
+#include "z_offset.h"
 
 #include <WiFi.h>
 #include <LittleFS.h>
@@ -19,6 +23,24 @@ static String s_fwVersion;
 static volatile bool s_pendingRestart = false;
 
 bool webServerPendingRestart() { return s_pendingRestart; }
+
+static void sendJson(AsyncWebServerRequest *req, int code, const JsonDocument &doc) {
+  String out;
+  out.reserve(measureJson(doc));  // one allocation instead of repeated growth
+  serializeJson(doc, out);
+  req->send(code, "application/json", out);
+}
+
+static void sendOk(AsyncWebServerRequest *req) {
+  req->send(200, "application/json", "{\"ok\":true}");
+}
+
+static void sendError(AsyncWebServerRequest *req, int code, const char *err) {
+  JsonDocument doc;
+  doc["ok"] = false;
+  doc["err"] = err;
+  sendJson(req, code, doc);
+}
 
 static void handleStatus(AsyncWebServerRequest *req) {
   JsonDocument doc;
@@ -55,6 +77,8 @@ static void handleStatus(AsyncWebServerRequest *req) {
   doc["bed_current"] = printerStateBedCurrent();
   doc["bed_target"] = printerStateBedTarget();
 
+  zOffsetStatus(doc["z_offset"].to<JsonObject>());
+
   JsonObject pj = doc["print"].to<JsonObject>();
   pj["state"] = printJobState();
   pj["file"] = printJobFile();
@@ -65,9 +89,7 @@ static void handleStatus(AsyncWebServerRequest *req) {
   pj["bytes_total"] = printJobBytesTotal();
   pj["storage"] = gcodeOnSd() ? "sd" : "littlefs";
 
-  String out;
-  serializeJson(doc, out);
-  req->send(200, "application/json", out);
+  sendJson(req, 200, doc);
 }
 
 // ---- G-code files + print control ------------------------------------------
@@ -93,112 +115,126 @@ static void handleGcodeList(AsyncWebServerRequest *req) {
     }
   }
 
-  String out;
-  serializeJson(doc, out);
-  req->send(200, "application/json", out);
+  sendJson(req, 200, doc);
 }
 
-static File s_upload;
-static bool s_uploadRejected = false;
-static String s_uploadPath;
-static String s_uploadedName;
-static bool s_uploadCompleted = false;
-static bool s_uploadFileCreated = false;
-static uint8_t s_uploadBuf[32 * 1024];
-static const size_t s_uploadBufCap = sizeof(s_uploadBuf);
-static size_t s_uploadBufLen = 0;
+// One upload runs at a time; its state is only touched from the AsyncTCP task.
+// `owner` is the request that holds the slot, from its first chunk until its
+// reply is sent or its connection drops.
+static struct {
+  AsyncWebServerRequest *owner = nullptr;
+  File file;
+  String name;
+  bool completed = false;
+  int errCode = 0;  // HTTP status once the upload has failed
+  const char *err = nullptr;
+  size_t buffered = 0;
+} s_upload;
 
-static bool uploadFlush() {
-  if (!s_upload || !s_uploadBufLen) return true;
-  size_t expected = s_uploadBufLen;
-  size_t written = s_upload.write(s_uploadBuf, s_uploadBufLen);
-  s_uploadBufLen = 0;
-  return written == expected;
+// Word-aligned so the SDMMC driver can DMA whole multi-sector writes straight
+// from it instead of bouncing one sector at a time.
+alignas(4) static uint8_t s_uploadBuf[32 * 1024];
+
+static void uploadFail(int code, const char *err) {
+  s_upload.errCode = code;
+  s_upload.err = err;
+}
+
+static void uploadFlush() {
+  if (!s_upload.buffered) return;
+  const size_t written = s_upload.file.write(s_uploadBuf, s_upload.buffered);
+  if (written != s_upload.buffered) uploadFail(507, "not enough storage");
+  s_upload.buffered = 0;
 }
 
 static void uploadWrite(const uint8_t *data, size_t len) {
-  while (!s_uploadRejected && s_upload && len) {
-    size_t room = s_uploadBufCap - s_uploadBufLen;
-    size_t n = min(room, len);
-    memcpy(s_uploadBuf + s_uploadBufLen, data, n);
-    s_uploadBufLen += n;
+  while (len && s_upload.file && !s_upload.err) {
+    const size_t n = min(sizeof(s_uploadBuf) - s_upload.buffered, len);
+    memcpy(s_uploadBuf + s_upload.buffered, data, n);
+    s_upload.buffered += n;
     data += n;
     len -= n;
-
-    if (s_uploadBufLen == s_uploadBufCap && !uploadFlush()) {
-      s_uploadRejected = true;
-    }
+    if (s_upload.buffered == sizeof(s_uploadBuf)) uploadFlush();
   }
 }
 
-static void uploadBegin(const String &filename, size_t totalBytes) {
-  s_uploadRejected = false;
-  s_uploadPath = gcodeSanitizeName(filename);
-  s_uploadedName = "";
-  s_uploadCompleted = false;
-  s_uploadFileCreated = false;
-  s_uploadBufLen = 0;
-
-  // Reject uploads that clearly can't fit (leave ~64KB headroom).
-  if (totalBytes + 65536 > gcodeFreeBytes()) {
-    s_uploadRejected = true;
-    return;
-  }
-
-  s_upload = gcodeCreate(s_uploadPath);
-  if (!s_upload) {
-    s_uploadRejected = true;
-  } else {
-    s_uploadFileCreated = true;
-    // The default VFS stdio buffer is only 4KB. Bigger buffering keeps SD writes
-    // closer to block-sized bursts and cuts a surprising amount of overhead.
-    s_upload.setBufferSize(64 * 1024);
-  }
-}
-
-static void uploadEnd() {
-  if (s_upload) {
-    if (!uploadFlush()) s_uploadRejected = true;
-    s_upload.close();
-  }
-  if (s_uploadRejected && s_uploadFileCreated && s_uploadPath.length()) {
-    gcodeDelete(s_uploadPath);
-  } else if (!s_uploadRejected && s_uploadFileCreated && s_uploadPath.length()) {
-    s_uploadedName = s_uploadPath;
-    s_uploadCompleted = true;
-  }
-  s_uploadFileCreated = false;
-  s_uploadPath = "";
+// Close the file, deleting it unless every byte arrived and was written.
+static void uploadClose(bool complete) {
+  if (!s_upload.file) return;
+  if (complete && !s_upload.err) uploadFlush();
+  s_upload.file.close();
+  s_upload.completed = complete && !s_upload.err;
+  if (!s_upload.completed) gcodeDelete(s_upload.name);
   storageMarkDirty();  // refresh cached free-space numbers from loop()
+}
+
+static void uploadRelease(AsyncWebServerRequest *req) {
+  if (s_upload.owner != req) return;
+  uploadClose(false);  // no-op unless the client vanished mid-upload
+  s_upload.owner = nullptr;
+}
+
+static void uploadBegin(AsyncWebServerRequest *req, const String &filename,
+                        size_t totalBytes) {
+  if (s_upload.owner && s_upload.owner != req) return;  // busy: see uploadResult()
+  if (!s_upload.owner) {
+    s_upload.owner = req;
+    req->onDisconnect([req]() { uploadRelease(req); });
+  }
+  uploadClose(false);
+  s_upload.name = gcodeSanitizeName(filename);
+  s_upload.completed = false;
+  s_upload.errCode = 0;
+  s_upload.err = nullptr;
+  s_upload.buffered = 0;
+
+  if (printJobActive() && s_upload.name == printJobFile()) {
+    uploadFail(409, "file is printing");
+  } else if (totalBytes + 65536 > gcodeFreeBytes()) {
+    // Clearly can't fit (leaving ~64KB headroom).
+    uploadFail(507, "not enough storage");
+  } else {
+    s_upload.file = gcodeCreate(s_upload.name);
+    if (!s_upload.file) uploadFail(507, "could not create file");
+  }
 }
 
 static void handleGcodeUploadChunk(AsyncWebServerRequest *req, String filename,
                                    size_t index, uint8_t *data, size_t len, bool final) {
-  if (index == 0) {
-    uploadBegin(filename, req->contentLength());
-  }
+  if (index == 0) uploadBegin(req, filename, req->contentLength());
+  if (s_upload.owner != req) return;
   uploadWrite(data, len);
-  if (final) uploadEnd();
+  if (final) uploadClose(true);
 }
 
 static void handleGcodeUploadBody(AsyncWebServerRequest *req, uint8_t *data,
                                   size_t len, size_t index, size_t total) {
   if (index == 0) {
-    String filename = req->hasParam("name") ? req->getParam("name")->value() : "upload.gcode";
-    uploadBegin(filename, total);
+    uploadBegin(req, req->hasParam("name") ? req->getParam("name")->value() : "upload.gcode",
+                total);
   }
+  if (s_upload.owner != req) return;
   uploadWrite(data, len);
-  if (index + len == total) uploadEnd();
+  if (index + len == total) uploadClose(true);
+}
+
+// Free the upload slot and report how it went: nullptr on success, otherwise
+// the error, with the HTTP status in `code`.
+static const char *uploadResult(AsyncWebServerRequest *req, int &code) {
+  if (s_upload.owner != req) {
+    code = s_upload.owner ? 409 : 400;
+    return s_upload.owner ? "another upload is in progress" : "file required";
+  }
+  const bool completed = s_upload.completed;
+  uploadRelease(req);
+  code = s_upload.err ? s_upload.errCode : (completed ? 200 : 400);
+  return s_upload.err ? s_upload.err : (completed ? nullptr : "file required");
 }
 
 static void handleGcodeUploadDone(AsyncWebServerRequest *req) {
-  if (s_uploadRejected) {
-    req->send(507, "application/json", "{\"ok\":false,\"err\":\"not enough storage\"}");
-  } else if (!s_uploadCompleted) {
-    req->send(400, "application/json", "{\"ok\":false,\"err\":\"file required\"}");
-  } else {
-    req->send(200, "application/json", "{\"ok\":true}");
-  }
+  int code;
+  if (const char *err = uploadResult(req, code)) sendError(req, code, err);
+  else sendOk(req);
 }
 
 // ---- OctoPrint compatibility (OrcaSlicer) ---------------------------------
@@ -213,9 +249,7 @@ static void handleOctoVersion(AsyncWebServerRequest *req) {
   doc["text"] = "OctoPrint 1.11.0 (AnglerOS compatibility)";
   doc["angleros"] = s_fwVersion;
 
-  String out;
-  serializeJson(doc, out);
-  req->send(200, "application/json", out);
+  sendJson(req, 200, doc);
 }
 
 static bool postParamIsTrue(AsyncWebServerRequest *req, const char *name) {
@@ -225,27 +259,28 @@ static bool postParamIsTrue(AsyncWebServerRequest *req, const char *name) {
   return value == "1" || value.equalsIgnoreCase("true") || value.equalsIgnoreCase("yes");
 }
 
+// OctoPrint clients expect errors as {"error": "..."}.
+static void sendOctoError(AsyncWebServerRequest *req, int code, const char *err) {
+  JsonDocument doc;
+  doc["error"] = err;
+  sendJson(req, code, doc);
+}
+
 static void handleOctoUploadDone(AsyncWebServerRequest *req) {
-  if (s_uploadRejected) {
-    req->send(507, "application/json",
-              "{\"error\":\"Upload failed: not enough storage\"}");
-    return;
-  }
-  if (!s_uploadCompleted) {
-    req->send(400, "application/json", "{\"error\":\"A file part is required\"}");
+  int code;
+  if (const char *err = uploadResult(req, code)) {
+    sendOctoError(req, code, err);
     return;
   }
 
-  bool startRequested = postParamIsTrue(req, "print");
-  if (startRequested) {
-    if (!printerLinkAvailable() || String(printerLinkActive()) == "none") {
-      req->send(409, "application/json",
-                "{\"error\":\"File uploaded, but the printer is not connected\"}");
+  const String name = s_upload.name;
+  if (postParamIsTrue(req, "print")) {
+    if (!printerLinkAvailable()) {
+      sendOctoError(req, 409, "File uploaded, but the printer is not connected");
       return;
     }
-    if (!printJobStart(s_uploadedName)) {
-      req->send(409, "application/json",
-                "{\"error\":\"File uploaded, but the printer is busy\"}");
+    if (!printJobStart(name)) {
+      sendOctoError(req, 409, "File uploaded, but the printer is busy");
       return;
     }
   }
@@ -257,17 +292,15 @@ static void handleOctoUploadDone(AsyncWebServerRequest *req) {
   doc["done"] = true;
   JsonObject files = doc["files"].to<JsonObject>();
   JsonObject local = files["local"].to<JsonObject>();
-  local["name"] = s_uploadedName;
-  local["display"] = s_uploadedName;
-  local["path"] = s_uploadedName;
+  local["name"] = name;
+  local["display"] = name;
+  local["path"] = name;
   local["origin"] = "local";
   local["type"] = "machinecode";
   JsonArray typePath = local["typePath"].to<JsonArray>();
   typePath.add("machinecode");
 
-  String out;
-  serializeJson(doc, out);
-  req->send(201, "application/json", out);
+  sendJson(req, 201, doc);
 }
 
 static void handlePrintControl(AsyncWebServerRequest *req) {
@@ -281,7 +314,7 @@ static void handlePrintControl(AsyncWebServerRequest *req) {
     } else {
       String name = req->hasParam("name", true) ? req->getParam("name", true)->value()
                                                 : req->getParam("name")->value();
-      if (!printerLinkAvailable() || String(printerLinkActive()) == "none") {
+      if (!printerLinkAvailable()) {
         ok = false; err = "printer not connected";
       } else if (!printJobStart(name)) {
         ok = false; err = "could not start (busy or file missing)";
@@ -301,45 +334,55 @@ static void handlePrintControl(AsyncWebServerRequest *req) {
   doc["ok"] = ok;
   if (err) doc["err"] = err;
   doc["state"] = printJobState();
-  String out;
-  serializeJson(doc, out);
-  req->send(ok ? 200 : 409, "application/json", out);
+  sendJson(req, ok ? 200 : 409, doc);
 }
 
 static void handleFlashStatus(AsyncWebServerRequest *req) {
   JsonDocument doc;
   doc["brightness"] = flashLedBrightness();
 
-  String out;
-  serializeJson(doc, out);
-  req->send(200, "application/json", out);
+  sendJson(req, 200, doc);
 }
 
 static void handleFlashSave(AsyncWebServerRequest *req) {
   if (!req->hasParam("brightness", true)) {
-    req->send(400, "application/json", "{\"ok\":false,\"err\":\"brightness required\"}");
+    sendError(req, 400, "brightness required");
     return;
   }
   int value = req->getParam("brightness", true)->value().toInt();
   flashLedSetBrightness((uint8_t)max(0, min(100, value)));
-  req->send(200, "application/json", "{\"ok\":true}");
+  sendOk(req);
 }
 
 // POST /api/wifi  (form params: ssid, pass) — save creds, then reboot into STA.
 static void handleWifiSave(AsyncWebServerRequest *req) {
   if (!req->hasParam("ssid", true)) {
-    req->send(400, "application/json", "{\"ok\":false,\"err\":\"ssid required\"}");
+    sendError(req, 400, "ssid required");
     return;
   }
   String ssid = req->getParam("ssid", true)->value();
   String pass = req->hasParam("pass", true) ? req->getParam("pass", true)->value() : "";
   settingsSaveWifi(ssid, pass);
-  req->send(200, "application/json", "{\"ok\":true}");
+  sendOk(req);
   s_pendingRestart = true;  // main loop reboots shortly after the reply flushes.
 }
 
 // A line arrived from the printer — fan it out to every connected browser.
-static void broadcastPrinterLine(const String &line) { ws.textAll(line); }
+static void broadcastPrinterLine(const String &line) {
+  if (!ws.count()) return;
+  // A print acks every command. The UI hides those bare "ok"s, and queueing
+  // hundreds a second crowds real output out of the 32-message client queues.
+  if (printJobActive() && line == "ok") return;
+  ws.textAll(line);
+}
+
+// Drop sockets left behind by closed tabs and sleeping laptops.
+void webServerTick() {
+  static uint32_t lastMs = 0;
+  if (millis() - lastMs < 1000) return;
+  lastMs = millis();
+  ws.cleanupClients();
+}
 
 // A browser sent a G-code line — forward it to the printer. (The browser echoes
 // its own sent commands locally, so ws.textAll is only ever called from loop(),
@@ -351,11 +394,100 @@ static void onWsEvent(AsyncWebSocket *, AsyncWebSocketClient *, AwsEventType typ
   if (!(info->final && info->index == 0 && info->len == len)) return;
   if (info->opcode != WS_TEXT) return;
 
-  String msg;
-  msg.reserve(len);
-  for (size_t i = 0; i < len; i++) msg += (char)data[i];
+  String msg((const char *)data, len);
   msg.trim();
-  if (msg.length()) printerLinkSend(msg);
+  if (!msg.length()) return;
+  String first;
+  if (zOffsetBeforeCommand(msg.c_str(), first)) printerLinkSend(first);
+  printerLinkSend(msg);
+  zOffsetConsoleCommand(msg.c_str());
+}
+
+// adjust=<mm> moves the nozzle (negative = down); save=true stores the result.
+static void handleZOffset(AsyncWebServerRequest *req) {
+  const char *err = "adjust or save required";
+  if (req->hasParam("adjust", true)) {
+    err = zOffsetAdjust(req->getParam("adjust", true)->value().toFloat());
+  } else if (postParamIsTrue(req, "save")) {
+    err = zOffsetSave();
+  }
+  if (err) {
+    sendError(req, 409, err);
+    return;
+  }
+  JsonDocument doc;
+  doc["ok"] = true;
+  zOffsetStatus(doc["z_offset"].to<JsonObject>());
+  sendJson(req, 200, doc);
+}
+
+// GET returns a JSON file from LittleFS (or `fallback` before it is first
+// saved); POST replaces it, streaming the body to flash as it arrives.
+static void serveJsonFile(const char *uri, const char *path, const char *fallback) {
+  server.on(uri, HTTP_GET, [path, fallback](AsyncWebServerRequest *req) {
+    if (LittleFS.exists(path)) req->send(LittleFS, path, "application/json");
+    else req->send(200, "application/json", fallback);
+  });
+  server.on(
+      uri, HTTP_POST, sendOk, nullptr,
+      [path](AsyncWebServerRequest *req, uint8_t *data, size_t len, size_t index,
+             size_t total) {
+        // Replace the old file only once the new one is complete.
+        const String tmp = String(path) + ".tmp";
+        if (index == 0) req->_tempFile = LittleFS.open(tmp, "w");
+        if (!req->_tempFile) return;
+        req->_tempFile.write(data, len);
+        if (index + len == total) {
+          const bool complete = req->_tempFile.size() == total;
+          req->_tempFile.close();
+          if (complete && LittleFS.rename(tmp, path)) userFileBackup(path);
+          storageMarkDirty();
+        }
+      });
+}
+
+// GET reports the updater's state; POST action=check|install starts one.
+static void handleUpdate(AsyncWebServerRequest *req) {
+  if (req->method() == HTTP_POST) {
+    const String action = req->hasParam("action", true) ? req->getParam("action", true)->value() : "";
+    const char *err = action == "check"     ? updaterCheck()
+                      : action == "install" ? updaterInstall()
+                                            : "unknown action";
+    if (err) {
+      sendError(req, 409, err);
+      return;
+    }
+  }
+  JsonDocument doc;
+  updaterStatus(doc.to<JsonObject>());
+  sendJson(req, 200, doc);
+}
+
+// The web interface is built into the firmware (scripts/embed_web.py). Browsers
+// recheck the ETag on every load, so an update shows up right away.
+static void handleWebAsset(AsyncWebServerRequest *req) {
+  const String url = req->url();
+  if (url.startsWith("/api/")) {
+    sendError(req, 404, "not found");
+    return;
+  }
+  const WebAsset *found = nullptr, *index = nullptr;
+  for (const WebAsset &a : WEB_ASSETS) {
+    if (url == a.path) found = &a;
+    if (!strcmp(a.path, "/index.html")) index = &a;
+  }
+  if (!found) found = index;  // SPA fallback so client-side navigation resolves
+
+  AsyncWebServerResponse *res;
+  if (req->header("If-None-Match") == found->etag) {
+    res = req->beginResponse(304);
+  } else {
+    res = req->beginResponse(200, found->type, found->data, found->size);
+    res->addHeader("Content-Encoding", "gzip");
+  }
+  res->addHeader("ETag", found->etag);
+  res->addHeader("Cache-Control", "no-cache");
+  req->send(res);
 }
 
 void webServerBegin(const char *fwVersion) {
@@ -370,6 +502,9 @@ void webServerBegin(const char *fwVersion) {
   server.on("/api/flash", HTTP_GET, handleFlashStatus);
   server.on("/api/flash", HTTP_POST, handleFlashSave);
 
+  server.on("/api/zoffset", HTTP_POST, handleZOffset);
+  server.on("/api/update", HTTP_GET | HTTP_POST, handleUpdate);
+
   // G-code file management + print control.
   server.on("/api/gcode/list", HTTP_GET, handleGcodeList);
   server.on("/api/gcode/upload", HTTP_POST, handleGcodeUploadDone,
@@ -382,106 +517,32 @@ void webServerBegin(const char *fwVersion) {
             handleGcodeUploadChunk);
   server.on("/api/gcode/delete", HTTP_POST, [](AsyncWebServerRequest *req) {
     if (!req->hasParam("name", true)) {
-      req->send(400, "application/json", "{\"ok\":false,\"err\":\"name required\"}");
+      sendError(req, 400, "name required");
       return;
     }
     String name = req->getParam("name", true)->value();
     if (printJobActive() && gcodeSanitizeName(name) == printJobFile()) {
-      req->send(409, "application/json", "{\"ok\":false,\"err\":\"file is printing\"}");
+      sendError(req, 409, "file is printing");
       return;
     }
-    bool ok = gcodeDelete(name);
-    if (ok) storageMarkDirty();
-    req->send(ok ? 200 : 404, "application/json",
-              ok ? "{\"ok\":true}" : "{\"ok\":false,\"err\":\"not found\"}");
+    if (!gcodeDelete(name)) {
+      sendError(req, 404, "not found");
+      return;
+    }
+    storageMarkDirty();
+    sendOk(req);
   });
   server.on("/api/print/start", HTTP_POST, handlePrintControl);
   server.on("/api/print/pause", HTTP_POST, handlePrintControl);
   server.on("/api/print/resume", HTTP_POST, handlePrintControl);
   server.on("/api/print/cancel", HTTP_POST, handlePrintControl);
 
-  // Saved UI settings, such as the display name shown in the sidebar.
-  server.on("/api/settings", HTTP_GET, [](AsyncWebServerRequest *req) {
-    if (LittleFS.exists("/settings.json")) {
-      req->send(LittleFS, "/settings.json", "application/json");
-    } else {
-      req->send(200, "application/json", "{}");
-    }
-  });
-  server.on(
-      "/api/settings", HTTP_POST,
-      [](AsyncWebServerRequest *req) { req->send(200, "application/json", "{\"ok\":true}"); },
-      nullptr,
-      [](AsyncWebServerRequest *req, uint8_t *data, size_t len, size_t index,
-         size_t total) {
-        static File f;
-        if (index == 0) f = LittleFS.open("/settings.json", "w");
-        if (f) f.write(data, len);
-        if (index + len == total && f) f.close();
-      });
+  serveJsonFile("/api/settings", "/settings.json", "{}");  // UI settings (printer name)
+  serveJsonFile("/api/macros", "/macros.json", "[]");      // array of { name, gcode }
+  serveJsonFile("/api/config", "/printer.json", "{}");     // form values + config.ini
 
-  // Saved macros (array of { name, gcode }).
-  server.on("/api/macros", HTTP_GET, [](AsyncWebServerRequest *req) {
-    if (LittleFS.exists("/macros.json")) {
-      req->send(LittleFS, "/macros.json", "application/json");
-    } else {
-      req->send(200, "application/json", "[]");
-    }
-  });
-  server.on(
-      "/api/macros", HTTP_POST,
-      [](AsyncWebServerRequest *req) { req->send(200, "application/json", "{\"ok\":true}"); },
-      nullptr,
-      [](AsyncWebServerRequest *req, uint8_t *data, size_t len, size_t index,
-         size_t total) {
-        static File f;
-        if (index == 0) f = LittleFS.open("/macros.json", "w");
-        if (f) f.write(data, len);
-        if (index + len == total && f) f.close();
-      });
-
-  // Saved printer configuration (field values + generated config.ini).
-  server.on("/api/config", HTTP_GET, [](AsyncWebServerRequest *req) {
-    if (LittleFS.exists("/printer.json")) {
-      req->send(LittleFS, "/printer.json", "application/json");
-    } else {
-      req->send(200, "application/json", "{}");
-    }
-  });
-
-  // Stream the POST body straight to a file so we don't buffer it in RAM.
-  server.on(
-      "/api/config", HTTP_POST,
-      [](AsyncWebServerRequest *req) {
-        req->send(200, "application/json", "{\"ok\":true}");
-      },
-      nullptr,
-      [](AsyncWebServerRequest *req, uint8_t *data, size_t len, size_t index,
-         size_t total) {
-        static File f;
-        if (index == 0) f = LittleFS.open("/printer.json", "w");
-        if (f) f.write(data, len);
-        if (index + len == total && f) f.close();
-      });
-
-  // Assets ship pre-gzipped (CI runs scripts/gzip_fs.py); serveStatic finds the
-  // .gz variants automatically. Short cache so reloads skip re-downloading.
-  server.serveStatic("/", LittleFS, "/")
-      .setDefaultFile("index.html")
-      .setCacheControl("public, max-age=300");
-
-  server.onNotFound([](AsyncWebServerRequest *req) {
-    // SPA fallback so client-side navigation still resolves.
-    if (LittleFS.exists("/index.html")) {
-      req->send(LittleFS, "/index.html", "text/html");
-    } else if (LittleFS.exists("/index.html.gz")) {
-      AsyncWebServerResponse *res = req->beginResponse(LittleFS, "/index.html.gz", "text/html");
-      res->addHeader("Content-Encoding", "gzip");
-      req->send(res);
-    } else {
-      req->send(404, "text/plain", "AnglerOS: UI assets not found on LittleFS");
-    }
-  });
+  // Everything else is the web interface.
+  server.onNotFound(handleWebAsset);
 
   server.begin();
 }

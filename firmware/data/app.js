@@ -252,7 +252,13 @@
     setText('sys-network', network + (s.printer_available === false ? ' / printer link unavailable' : ''));
   }
 
+  let polling = false;
+
   async function poll() {
+    // Never stack requests on a slow link, and leave the ESP32 alone while the
+    // tab is in the background (visibilitychange below refreshes on return).
+    if (polling || document.hidden) return;
+    polling = true;
     try {
       const r = await fetch('/api/status', { cache: 'no-store' });
       if (!r.ok) throw new Error(r.status);
@@ -269,6 +275,8 @@
       text.textContent = 'offline';
       ipEl.textContent = '';
       setText('sys-network', 'Status API unavailable');
+    } finally {
+      polling = false;
     }
   }
 
@@ -303,6 +311,76 @@
     }
   });
 
+  // --- AnglerOS updates (the dongle downloads and installs them itself) ---
+  const fwu = {};
+  ['version', 'check', 'install', 'status', 'progress', 'bar'].forEach((k) => {
+    fwu[k] = document.getElementById('fwu-' + k);
+  });
+  let fwuTimer = null;
+  let fwuRestarting = null;  // build that was running before the restart
+
+  function fwuNext(ms) {
+    clearTimeout(fwuTimer);
+    fwuTimer = setTimeout(fwuRefresh, ms);
+  }
+
+  function showUpdate(u) {
+    const busy = u.state === 'checking' || u.state === 'installing' || u.state === 'restarting';
+    if (fwuRestarting !== null && !busy) {
+      if (u.build !== fwuRestarting) { location.reload(); return; }  // load the new pages
+      fwuRestarting = null;
+      u.error = u.error || 'the new version did not start, so the old one was kept';
+    }
+    fwu.version.textContent = 'Installed: ' + u.version;
+    fwu.check.disabled = busy;
+    fwu.install.disabled = busy || !u.available;
+    fwu.progress.hidden = u.state !== 'installing' && u.state !== 'restarting';
+    fwu.bar.style.width = u.progress + '%';
+
+    let note = '';
+    if (u.state === 'checking') note = 'Checking GitHub...';
+    else if (u.state === 'installing') note = 'Installing: ' + u.progress + '%. Keep the dongle plugged in.';
+    else if (u.state === 'restarting') { note = 'Installed. Restarting...'; fwuRestarting = u.build; }
+    else if (u.error) note = 'Problem: ' + u.error + '.';
+    else if (u.available) note = 'Available: ' + u.latest_version + '. Settings and macros are kept.';
+    else if (u.latest_version) note = 'Up to date.';
+    fwu.status.textContent = note;
+    if (busy) fwuNext(1000);
+  }
+
+  async function fwuRefresh() {
+    try {
+      const r = await fetch('/api/update', { cache: 'no-store' });
+      if (!r.ok) throw new Error(r.status);
+      showUpdate(await r.json());
+    } catch (e) {
+      if (fwuRestarting !== null) fwuNext(2000);
+      else fwu.status.textContent = 'Could not reach the dongle.';
+    }
+  }
+
+  async function fwuAction(action) {
+    fwu.check.disabled = fwu.install.disabled = true;
+    try {
+      const r = await fetch('/api/update', { method: 'POST', body: new URLSearchParams({ action }) });
+      const data = await r.json();
+      if (r.ok) { showUpdate(data); return; }
+      await fwuRefresh();
+      fwu.status.textContent = 'Not started: ' + (data.err || r.status) + '.';
+    } catch (e) {
+      fwu.check.disabled = false;
+      fwu.status.textContent = 'Could not reach the dongle.';
+    }
+  }
+
+  fwu.check.addEventListener('click', () => fwuAction('check'));
+  fwu.install.addEventListener('click', () => {
+    if (confirm('Install the AnglerOS update? The dongle restarts when it is done.')) fwuAction('install');
+  });
+  window.addEventListener('angleros:view', (e) => { if (e.detail.view === 'updates') fwuRefresh(); });
+  fwuRefresh();
+
   poll();
   setInterval(poll, 3000);
+  document.addEventListener('visibilitychange', poll);
 })();

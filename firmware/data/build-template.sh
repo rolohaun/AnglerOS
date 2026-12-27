@@ -65,6 +65,22 @@ if [ ! -d "${marlin}" ]; then
   printf '%s' "${MARLIN_REF}" > "${ref_marker}"
 fi
 
+# --- Apply the board's Marlin fix, if it has one ----------------------------
+patch_file="${work}/marlin.patch"
+cat > "${patch_file}" <<'ANGLEROS_PATCH_EOF'
+__MARLIN_PATCH__
+ANGLEROS_PATCH_EOF
+if grep -q '^diff ' "${patch_file}"; then
+  if git -C "${marlin}" apply --ignore-whitespace --reverse --check "${patch_file}" 2>/dev/null; then
+    echo "Board fix already applied."
+  elif git -C "${marlin}" apply --ignore-whitespace "${patch_file}" 2>/dev/null; then
+    echo "Applied the board fix to Marlin."
+  else
+    echo "WARNING: the board fix does not fit this Marlin version; building without it."
+    echo "Saving settings (M500) may reset the board unless Marlin has fixed this itself."
+  fi
+fi
+
 # --- Apply the embedded config ---------------------------------------------
 printf '%s\n' "${CONFIG_INI}" > "${marlin}/Marlin/config.ini"
 echo "Applied your configuration."

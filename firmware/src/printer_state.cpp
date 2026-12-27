@@ -19,8 +19,9 @@ static bool parseTemperature(const String &line, const char *field,
   int slash = line.indexOf('/', start);
   if (slash < 0) return false;
 
-  current = line.substring(start, slash).toFloat();
-  target = line.substring(slash + 1).toFloat();
+  // strtof stops at the first non-numeric character, so no copies are needed.
+  current = strtof(line.c_str() + start, nullptr);
+  target = strtof(line.c_str() + slash + 1, nullptr);
   return true;
 }
 

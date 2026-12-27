@@ -43,11 +43,16 @@ AnglerOS over the local network.
 [Open the AnglerOS browser installer](https://rolohaun.github.io/AnglerOS/)
 in Chrome or Edge to flash the latest build.
 
+After that, updates install over Wi-Fi: open **Updates** in the web UI and press
+**Install update**. The dongle downloads the latest build from GitHub, keeps its
+settings and macros, and goes back to the previous version if the new one doesn't
+start. Settings and macros are also copied to `/angleros` on the SD card.
+
 ## Repository layout
 
 ```text
 firmware/          PlatformIO project for the LILYGO T-Dongle-S3
-  data/            LittleFS web UI and printer-board profiles
+  data/            Web UI and printer-board profiles (built into the firmware)
 .github/workflows/ AnglerOS firmware and Marlin build automation
 pages/             GitHub Pages browser flasher
 scripts/           Build helpers and flash-image merging

@@ -9,6 +9,10 @@ void printJobPause();
 void printJobResume();
 void printJobCancel();
 
+// Send a command between the file's own lines, keeping the "ok" count right.
+// Returns false (and sends nothing) when no job is active.
+bool printJobInject(const char *cmd);
+
 // Call frequently from loop(): feeds the next line when the last one is acked.
 void printJobPump();
 

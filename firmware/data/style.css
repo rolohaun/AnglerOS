@@ -3,15 +3,15 @@
   --bg-deep: #171a1f;
   --bg-elev: #20242b;
   --panel: #252a32;
-  --panel-soft: #2b313b;
   --text: #eceff3;
   --muted: #a3abb6;
-  --faint: #6f7783;
   --accent: #3fd06a;
   --accent-dim: #2a8f49;
   --accent-hover: #4ee07a;
   --green: #3fd06a;
   --red: #ff4545;
+  --success: #4ee07a;
+  --warning: #ffb547;
   --blue: #1fa9ff;
   --border: #343b47;
   --radius: 10px;
@@ -196,14 +196,6 @@ button { color: inherit; }
   min-height: 100px;
   overflow: hidden;
 }
-.print-card,
-.toolhead-card,
-.temps-card,
-.machine-card,
-.light-card,
-.term-card,
-.macros-card,
-.extruder-card { grid-column: auto; }
 .widget.dragging {
   opacity: .45;
   outline: 1px dashed var(--accent);
@@ -252,7 +244,6 @@ button { color: inherit; }
 }
 .dragging .drag-handle { cursor: grabbing; }
 
-.print-preview,
 .temp-table,
 .temp-chart,
 .position-strip,
@@ -270,36 +261,6 @@ button { color: inherit; }
   border-right: 0;
 }
 
-.print-preview {
-  position: relative;
-  height: 158px;
-  overflow: hidden;
-  margin: 0 1rem;
-  border: 1px solid var(--border);
-  border-radius: 8px 8px 0 0;
-}
-.bed-grid {
-  position: absolute;
-  inset: -40px;
-  background:
-    linear-gradient(45deg, transparent 47%, rgba(0,0,0,.75) 48% 52%, transparent 53%),
-    linear-gradient(-45deg, transparent 47%, rgba(0,0,0,.75) 48% 52%, transparent 53%),
-    #6a6158;
-  background-size: 24px 24px;
-  transform: perspective(320px) rotateX(58deg) rotateZ(-1deg);
-  transform-origin: center bottom;
-}
-.part-shape {
-  position: absolute;
-  left: 24%;
-  top: 24px;
-  width: 44%;
-  aspect-ratio: 1;
-  background: #d1bda8;
-  clip-path: polygon(14% 10%, 78% 0, 100% 35%, 76% 72%, 42% 100%, 0 63%);
-  opacity: .88;
-  filter: drop-shadow(0 12px 0 rgba(0,0,0,.35));
-}
 .file-row {
   display: flex;
   align-items: center;
@@ -441,6 +402,41 @@ button { color: inherit; }
   border: 0;
 }
 .jog-foot label { color: var(--muted); font-size: .82rem; }
+
+.z-offset {
+  display: grid;
+  gap: .4rem;
+  margin: .35rem 1rem .75rem;
+  padding: .65rem .75rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.z-offset-head,
+.z-offset-save {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .7rem;
+}
+.z-offset-head strong { font-variant-numeric: tabular-nums; }
+.z-offset-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px 76px;
+  align-items: center;
+  gap: 5px;
+  font-size: .85rem;
+}
+.z-offset-row button {
+  min-height: 38px;
+  background: #1c2027;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.z-offset-row button:hover:not(:disabled) { border-color: var(--accent); color: #fff; }
+.z-offset-save .btn-primary { flex: none; width: auto; min-width: 84px; }
+.z-offset button:disabled { opacity: .45; cursor: default; }
 
 .machine-grid {
   display: grid;
@@ -993,8 +989,7 @@ select { cursor: pointer; }
   color: var(--text) !important;
 }
 .update-check input { width: auto; }
-.update-card > p,
-.mesh-tools > p { margin: .7rem 0; color: var(--muted); font-size: .82rem; }
+.update-card > p { margin: .7rem 0; color: var(--muted); font-size: .82rem; }
 .mesh-actions { display: flex; flex-wrap: wrap; gap: .6rem; }
 .mesh-point-editor {
   margin-top: 1rem;

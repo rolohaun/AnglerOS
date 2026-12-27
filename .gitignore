@@ -18,6 +18,7 @@ dist/
 *.bin
 *.uf2
 !pages/firmware/.gitkeep
+pages/firmware/update.json
 
 # OS
 .DS_Store

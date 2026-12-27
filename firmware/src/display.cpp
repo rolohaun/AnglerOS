@@ -1,12 +1,13 @@
 #include "display.h"
 
-#include <Adafruit_GFX.h>
 #include <SPI.h>
 #include <WiFi.h>
 
 #include "print_job.h"
 #include "printer_link.h"
 #include "printer_state.h"
+#include "screen_layout.h"
+#include "updater.h"
 
 static const int8_t TFT_MOSI = 3;
 static const int8_t TFT_SCLK = 5;
@@ -15,19 +16,15 @@ static const int8_t TFT_DC = 2;
 static const int8_t TFT_RST = 1;
 static const int8_t TFT_BACKLIGHT = 38;
 
-static const uint16_t SCREEN_WIDTH = 160;
-static const uint16_t SCREEN_HEIGHT = 80;
-static const uint16_t COLOR_BLACK = 0x0000;
-static const uint16_t COLOR_GREEN = 0x07E0;
-static const uint16_t COLOR_WHITE = 0xFFFF;
-static const uint16_t COLOR_YELLOW = 0xFFE0;
-static const uint16_t COLOR_MUTED = 0x7BEF;
-
 static const uint32_t TFT_SPI_HZ = 40000000;
 static const uint8_t TFT_X_GAP = 1;
 static const uint8_t TFT_Y_GAP = 26;
 
-static GFXcanvas16 s_canvas(SCREEN_WIDTH, SCREEN_HEIGHT);
+// Drawn in bands through one small canvas (6.4KB instead of 25KB for a full
+// frame), and only when something on it changed.
+static const int16_t BAND_HEIGHT = 20;
+static GFXcanvas16 s_band(SCREEN_WIDTH, BAND_HEIGHT);
+static ScreenData s_shown;
 static bool s_ready = false;
 static uint32_t s_lastRefreshMs = 0;
 
@@ -94,72 +91,85 @@ static void panelInit() {
   delay(100);
 }
 
-static void flushCanvas() {
+// Send the canvas to the panel, starting at row `top`.
+static void pushBand(uint16_t top) {
   const uint16_t xEnd = TFT_X_GAP + SCREEN_WIDTH - 1;
-  const uint16_t yEnd = TFT_Y_GAP + SCREEN_HEIGHT - 1;
-  const uint8_t columns[] = {0x00, TFT_X_GAP,
-                             static_cast<uint8_t>(xEnd >> 8),
-                             static_cast<uint8_t>(xEnd)};
-  const uint8_t rows[] = {0x00, TFT_Y_GAP,
-                          static_cast<uint8_t>(yEnd >> 8),
+  const uint16_t yStart = TFT_Y_GAP + top;
+  const uint16_t yEnd = yStart + BAND_HEIGHT - 1;
+  const uint8_t columns[] = {0x00, TFT_X_GAP, 0x00, static_cast<uint8_t>(xEnd)};
+  const uint8_t rows[] = {0x00, static_cast<uint8_t>(yStart), 0x00,
                           static_cast<uint8_t>(yEnd)};
   panelCommand(0x2A, columns, sizeof(columns));
   panelCommand(0x2B, rows, sizeof(rows));
+  panelCommand(0x2C);
 
-  // GFX stores RGB565 in host byte order; ST7735 expects the high byte first.
-  s_canvas.byteSwap();
-  panelCommand(0x2C, reinterpret_cast<const uint8_t *>(s_canvas.getBuffer()),
-               SCREEN_WIDTH * SCREEN_HEIGHT * sizeof(uint16_t));
-  s_canvas.byteSwap();
+  // writePixels() sends each RGB565 value high byte first, as the ST7735 wants.
+  SPI.beginTransaction(SPISettings(TFT_SPI_HZ, MSBFIRST, SPI_MODE0));
+  digitalWrite(TFT_CS, LOW);
+  digitalWrite(TFT_DC, HIGH);
+  SPI.writePixels(s_band.getBuffer(), SCREEN_WIDTH * BAND_HEIGHT * sizeof(uint16_t));
+  digitalWrite(TFT_CS, HIGH);
+  SPI.endTransaction();
 }
 
-static String fitLine(const String &value) {
-  if (value.length() <= 26) return value;
-  return value.substring(0, 25) + "~";
-}
-
-static void drawRow(uint8_t row, const String &value, uint16_t color) {
-  const int16_t y = 1 + row * 11;
-  s_canvas.setCursor(2, y + 1);
-  s_canvas.setTextColor(color, COLOR_BLACK);
-  s_canvas.print(fitLine(value));
-}
-
-static String temperatureLine() {
-  if (!printerStateTemperaturesValid()) return "H --/--  B --/--";
-
-  char line[27];
-  snprintf(line, sizeof(line), "H %d/%d  B %d/%d",
-           (int)lroundf(printerStateHotendCurrent()),
-           (int)lroundf(printerStateHotendTarget()),
-           (int)lroundf(printerStateBedCurrent()),
-           (int)lroundf(printerStateBedTarget()));
-  return String(line);
-}
-
-static String jobStateLine() {
-  String state = printJobState();
-  state.toUpperCase();
-  if (printJobActive() || state == "DONE") {
-    state += " ";
-    state += printJobProgress();
-    state += "%";
+static void render(const ScreenData &d) {
+  for (int16_t top = 0; top < SCREEN_HEIGHT; top += BAND_HEIGHT) {
+    drawScreen(s_band, top, d);
+    pushBand(top);
   }
-  return state;
+  s_shown = d;
 }
 
-static void drawProgress() {
-  int16_t progress = printJobActive() || String(printJobState()) == "done"
-                         ? printJobProgress()
-                         : 0;
+template <size_t N>
+static void put(char (&field)[N], const char *value) { strlcpy(field, value, N); }
 
-  const int16_t x = 3;
-  const int16_t y = 69;
-  const int16_t width = 154;
-  s_canvas.drawRect(x, y, width, 9, COLOR_MUTED);
-  if (progress > 0) {
-    int16_t fill = ((width - 2) * progress) / 100;
-    s_canvas.fillRect(x + 1, y + 1, fill, 7, COLOR_GREEN);
+static void collect(ScreenData &d) {
+  const bool online = WiFi.status() == WL_CONNECTED;
+  put(d.ip, (online ? WiFi.localIP() : WiFi.softAPIP()).toString().c_str());
+
+  if (updaterInstalling()) {
+    d.showJob = true;
+    d.showIp = false;
+    d.progress = updaterProgress();
+    put(d.status, "UPDATING");
+    put(d.file, "Keep plugged in");
+    return;
+  }
+
+  d.tempsValid = printerStateTemperaturesValid();
+  d.hotend = lroundf(printerStateHotendCurrent());
+  d.hotendTarget = lroundf(printerStateHotendTarget());
+  d.bed = lroundf(printerStateBedCurrent());
+  d.bedTarget = lroundf(printerStateBedTarget());
+  d.hasBed = d.bed > 0 || d.bedTarget > 0;
+
+  const char *state = printJobState();
+  const bool failed = !strcmp(state, "error");
+  // Keep a finished or failed job on screen until the next one.
+  d.showJob = printJobActive() || failed || !strcmp(state, "done");
+  if (d.showJob) {
+    d.progress = printJobProgress();
+    d.alert = failed || !strcmp(state, "paused");
+    // Printing is obvious from the percentage and the bar.
+    if (strcmp(state, "printing")) {
+      put(d.status, state);
+      strupr(d.status);
+    }
+    const uint32_t min = printJobElapsedSec() / 60;
+    if (min < 60) snprintf(d.corner, sizeof(d.corner), "%um", (unsigned)min);
+    else snprintf(d.corner, sizeof(d.corner), "%uh %um", (unsigned)(min / 60), (unsigned)(min % 60));
+    put(d.file, printJobFile().c_str());
+    d.showIp = millis() / 5000 % 3 == 2;  // mostly the file name, sometimes the address
+    return;
+  }
+
+  if (!online) put(d.status, "WI-FI SETUP");
+  else if (!d.tempsValid) put(d.status, "NO PRINTER");
+  else put(d.status, "READY");
+  d.alert = !online || !d.tempsValid;
+  if (online && d.tempsValid) {
+    put(d.corner, printerLinkActive());
+    strupr(d.corner);
   }
 }
 
@@ -178,13 +188,10 @@ void displayBegin() {
   SPI.begin(TFT_SCLK, -1, TFT_MOSI, TFT_CS);
   panelInit();
 
-  s_canvas.setTextWrap(false);
-  s_canvas.setTextSize(1);
-  s_canvas.fillScreen(COLOR_BLACK);
-  s_canvas.setCursor(2, 2);
-  s_canvas.setTextColor(COLOR_GREEN, COLOR_BLACK);
-  s_canvas.print("AnglerOS starting...");
-  flushCanvas();
+  static ScreenData boot;
+  put(boot.status, "AnglerOS");
+  put(boot.ip, "Starting...");
+  render(boot);
 
   digitalWrite(TFT_BACKLIGHT, LOW);
   s_ready = true;
@@ -194,24 +201,10 @@ void displayTick() {
   if (!s_ready || millis() - s_lastRefreshMs < 750) return;
   s_lastRefreshMs = millis();
 
-  String ip = WiFi.status() == WL_CONNECTED
-                  ? "IP " + WiFi.localIP().toString()
-                  : "SETUP " + WiFi.softAPIP().toString();
-  String file = printJobActive() || String(printJobState()) == "done"
-                    ? "F " + printJobFile()
-                    : "No active print";
-  String command = printJobActive() ? "> " + printJobCurrentCommand() : "";
-  String link = "LINK ";
-  link += printerLinkActive();
-  link.toUpperCase();
-
-  s_canvas.fillScreen(COLOR_BLACK);
-  drawRow(0, ip, COLOR_GREEN);
-  drawRow(1, temperatureLine(), COLOR_YELLOW);
-  drawRow(2, jobStateLine(), COLOR_WHITE);
-  drawRow(3, file, COLOR_WHITE);
-  drawRow(4, command, COLOR_MUTED);
-  drawRow(5, link, COLOR_MUTED);
-  drawProgress();
-  flushCanvas();
+  // Zeroed first, so unused bytes compare equal.
+  static ScreenData now;
+  memset((void *)&now, 0, sizeof(now));
+  now.showIp = true;
+  collect(now);
+  if (memcmp(&now, &s_shown, sizeof(now))) render(now);
 }

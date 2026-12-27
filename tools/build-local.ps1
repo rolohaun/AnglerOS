@@ -29,7 +29,7 @@ if (-not (Test-Path $Config)) { throw "Config not found: $Config" }
 if (-not $Tag) {
   $m = Select-String -Path $Config -Pattern 'Marlin source tag:\s*(\S+)' | Select-Object -First 1
   if ($m) { $Tag = $m.Matches[0].Groups[1].Value }
-  if (-not $Tag -or $Tag -eq 'bugfix-2.1.x') { $Tag = 'bugfix-2.1.x' }
+  if (-not $Tag) { $Tag = '2.1.3' }
 }
 Write-Host "Marlin ref: $Tag" -ForegroundColor Cyan
 
@@ -52,6 +52,23 @@ if (-not (Test-Path $WorkDir)) {
   if ($LASTEXITCODE -ne 0) { throw "git clone failed (is '$Tag' a valid Marlin tag/branch?)" }
   Set-Content -Path $refMarker -Value $Tag
 }
+
+# Apply a board's Marlin fix. Skipped if this clone already has it.
+function Apply-MarlinPatch {
+  param([string]$Repo, [string]$PatchFile)
+  $ErrorActionPreference = 'Continue'  # git reports failed checks on stderr
+  git -C $Repo apply --ignore-whitespace --reverse --check $PatchFile 2>$null
+  if ($LASTEXITCODE -eq 0) { Write-Host "Board fix already applied." -ForegroundColor Green; return }
+  git -C $Repo apply --ignore-whitespace $PatchFile 2>$null
+  if ($LASTEXITCODE -eq 0) { Write-Host "Applied the board fix to Marlin." -ForegroundColor Green; return }
+  Write-Host "WARNING: the board fix does not fit this Marlin version; building without it." -ForegroundColor Yellow
+  Write-Host "Saving settings (M500) may reset the board unless Marlin has fixed this itself." -ForegroundColor Yellow
+}
+
+$data = Join-Path $PSScriptRoot "..\firmware\data"
+$boardProfile = Get-ChildItem (Join-Path $data "boards\*.json") | ForEach-Object { Get-Content $_.FullName -Raw | ConvertFrom-Json } |
+  Where-Object { $_.pio_env -eq $Env -and $_.marlin_patch } | Select-Object -First 1
+if ($boardProfile) { Apply-MarlinPatch $WorkDir (Resolve-Path (Join-Path $data $boardProfile.marlin_patch)).Path }
 
 # Drop our config.ini where Marlin's pre-build script picks it up.
 Copy-Item $Config (Join-Path $WorkDir "Marlin\config.ini") -Force

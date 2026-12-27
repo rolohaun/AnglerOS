@@ -3,11 +3,13 @@
 #include "printer_usb.h"
 #include "print_job.h"
 #include "printer_state.h"
+#include "z_offset.h"
 
 static void (*s_cb)(const String &) = nullptr;
 
 static void onLineFromTransport(const String &line) {
   printerStateHandleLine(line);
+  zOffsetHandleLine(line);
   printJobHandlePrinterLine(line);  // consume acks for the streaming job
   if (s_cb) s_cb(line);
 }
@@ -23,6 +25,8 @@ void printerLinkPump() {
   printerUartPump();
   printerUsbPump();
 }
+
+void printerLinkWait(uint32_t ms) { printerUsbWait(ms); }
 
 void printerLinkOnLine(void (*cb)(const String &)) { s_cb = cb; }
 

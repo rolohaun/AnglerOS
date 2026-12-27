@@ -9,6 +9,8 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 
+#include "line_buffer.h"
+
 static const char *TAG_FMT = "[usb] %s\n";
 
 // CAUTION: 1200 baud on an RP2040 CDC port triggers the UF2 bootloader reset
@@ -38,28 +40,29 @@ static volatile uint16_t s_head = 0, s_tail = 0;
 static portMUX_TYPE s_ringMux = portMUX_INITIALIZER_UNLOCKED;
 
 static void (*s_onLine)(const String &) = nullptr;
-static String s_lineBuf;
+static LineBuffer s_lines(/*printableOnly=*/false);
+static TaskHandle_t s_loopTask = nullptr;  // woken when bytes arrive
 
 static void ringPush(const uint8_t *data, size_t len) {
   portENTER_CRITICAL(&s_ringMux);
-  for (size_t i = 0; i < len; i++) {
-    uint16_t next = (uint16_t)((s_head + 1) % sizeof(s_ring));
-    if (next == s_tail) break;  // full: drop the rest
-    s_ring[s_head] = data[i];
-    s_head = next;
-  }
+  const size_t used = (s_head + sizeof(s_ring) - s_tail) % sizeof(s_ring);
+  len = min(len, sizeof(s_ring) - 1 - used);  // full: drop the rest
+  const size_t first = min(len, sizeof(s_ring) - s_head);
+  memcpy(s_ring + s_head, data, first);
+  memcpy(s_ring, data + first, len - first);
+  s_head = (uint16_t)((s_head + len) % sizeof(s_ring));
   portEXIT_CRITICAL(&s_ringMux);
 }
 
-static int ringPop() {
-  int c = -1;
+// Copies out up to `cap` contiguous bytes; returns 0 once the ring is empty.
+static size_t ringPop(uint8_t *out, size_t cap) {
   portENTER_CRITICAL(&s_ringMux);
-  if (s_tail != s_head) {
-    c = s_ring[s_tail];
-    s_tail = (uint16_t)((s_tail + 1) % sizeof(s_ring));
-  }
+  const size_t avail = (s_head >= s_tail ? s_head : sizeof(s_ring)) - s_tail;
+  const size_t n = min(avail, cap);
+  memcpy(out, s_ring + s_tail, n);
+  s_tail = (uint16_t)((s_tail + n) % sizeof(s_ring));
   portEXIT_CRITICAL(&s_ringMux);
-  return c;
+  return n;
 }
 
 // ---- Transfers -------------------------------------------------------------
@@ -67,6 +70,7 @@ static int ringPop() {
 static void inXferCb(usb_transfer_t *xfer) {
   if (xfer->status == USB_TRANSFER_STATUS_COMPLETED && xfer->actual_num_bytes > 0) {
     ringPush(xfer->data_buffer, xfer->actual_num_bytes);
+    if (s_loopTask) xTaskNotifyGive(s_loopTask);
   }
   if (s_connected) usb_host_transfer_submit(xfer);  // keep listening
 }
@@ -74,13 +78,12 @@ static void inXferCb(usb_transfer_t *xfer) {
 static void startNextOutLocked();  // fwd
 
 static void outXferCb(usb_transfer_t *) {
-  if (s_txMutex && xSemaphoreTake(s_txMutex, 0) == pdTRUE) {
-    s_outBusy = false;
-    startNextOutLocked();
-    xSemaphoreGive(s_txMutex);
-  } else {
-    s_outBusy = false;
-  }
+  // Must wait for the mutex: skipping when a sender holds it would leave that
+  // sender's bytes queued with nothing left to submit them. Holders are brief.
+  xSemaphoreTake(s_txMutex, portMAX_DELAY);
+  s_outBusy = false;
+  startNextOutLocked();
+  xSemaphoreGive(s_txMutex);
 }
 
 // Must hold s_txMutex. Sends up to one OUT packet's worth of pending bytes.
@@ -149,6 +152,8 @@ static bool findCdcInterfaces(const usb_config_desc_t *cfg) {
   return s_dataIfc != 0xFF && s_epIn && s_epOut;
 }
 
+static void detachDevice();  // fwd
+
 static void attachDevice(uint8_t addr) {
   if (s_dev) return;  // one printer at a time
   if (usb_host_device_open(s_client, addr, &s_dev) != ESP_OK) return;
@@ -168,13 +173,17 @@ static void attachDevice(uint8_t addr) {
     return;
   }
 
-  usb_host_transfer_alloc(s_epInMps, 0, &s_inXfer);
+  if (usb_host_transfer_alloc(s_epInMps, 0, &s_inXfer) != ESP_OK ||
+      usb_host_transfer_alloc(s_epOutMps, 0, &s_outXfer) != ESP_OK) {
+    Serial.printf(TAG_FMT, "out of memory for transfers");
+    detachDevice();
+    return;
+  }
   s_inXfer->device_handle = s_dev;
   s_inXfer->bEndpointAddress = s_epIn;
   s_inXfer->num_bytes = s_epInMps;
   s_inXfer->callback = inXferCb;
 
-  usb_host_transfer_alloc(s_epOutMps, 0, &s_outXfer);
   s_outXfer->device_handle = s_dev;
   s_outXfer->bEndpointAddress = s_epOut;
   s_outXfer->callback = outXferCb;
@@ -201,11 +210,18 @@ static void detachDevice() {
     usb_host_device_close(s_client, s_dev);
   }
   if (s_inXfer) { usb_host_transfer_free(s_inXfer); s_inXfer = nullptr; }
+
+  // Senders on other tasks touch the OUT transfer under this mutex. Unsent
+  // G-code is dropped so it can't replay into the next printer attached.
+  xSemaphoreTake(s_txMutex, portMAX_DELAY);
   if (s_outXfer) { usb_host_transfer_free(s_outXfer); s_outXfer = nullptr; }
+  s_txPending = "";
+  s_outBusy = false;
+  xSemaphoreGive(s_txMutex);
+
   s_dev = nullptr;
   s_devAddr = 0;
   s_dataIfc = s_commIfc = 0xFF;
-  s_outBusy = false;
   Serial.printf(TAG_FMT, "printer detached");
 }
 
@@ -241,7 +257,9 @@ static void usbClientTask(void *) {
 void printerUsbBegin() {
   if (s_client) return;
   s_txMutex = xSemaphoreCreateMutex();
-  s_lineBuf.reserve(128);
+  s_lines.begin();
+  s_txPending.reserve(512);
+  s_loopTask = xTaskGetCurrentTaskHandle();
 
   usb_host_config_t hostCfg = {};
   hostCfg.skip_phy_setup = false;
@@ -282,14 +300,9 @@ void printerUsbSend(const String &line) {
 }
 
 void printerUsbPump() {
-  int c;
-  while ((c = ringPop()) >= 0) {
-    if (c == '\n') {
-      if (s_lineBuf.length() && s_onLine) s_onLine(s_lineBuf);
-      s_lineBuf = "";
-    } else if (c != '\r') {
-      s_lineBuf += (char)c;
-      if (s_lineBuf.length() > 512) s_lineBuf = "";  // runaway guard
-    }
-  }
+  uint8_t chunk[256];
+  size_t n;
+  while ((n = ringPop(chunk, sizeof(chunk))) > 0) s_lines.feed(chunk, n, s_onLine);
 }
+
+void printerUsbWait(uint32_t ms) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ms)); }

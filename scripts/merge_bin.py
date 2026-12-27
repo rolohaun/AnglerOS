@@ -2,12 +2,13 @@
 """Merge PlatformIO build artifacts into a single flashable image.
 
 ESP Web Tools flashes one contiguous image at offset 0. This combines the
-bootloader, partition table, boot_app0, the app, and the LittleFS filesystem
-into one `.bin` using `esptool merge_bin`.
+bootloader, partition table, boot_app0, and the app (which contains the web
+interface) into one `.bin` using `esptool merge_bin`. The dongle formats its
+LittleFS storage on first boot.
 
 Usage:
     python scripts/merge_bin.py --env tdongles3 --chip esp32s3 --flash-size 16MB \
-        --fs-offset 0xc90000 --out pages/firmware/angleros-tdongles3.bin
+        --out pages/firmware/angleros-tdongles3.bin
 """
 
 import argparse
@@ -56,8 +57,6 @@ def main() -> None:
     ap.add_argument("--env", required=True)
     ap.add_argument("--chip", required=True, choices=sorted(BOOTLOADER_OFFSET))
     ap.add_argument("--flash-size", required=True, help="e.g. 4MB, 16MB")
-    ap.add_argument("--fs-offset", required=True,
-                    help="LittleFS partition offset from the env's partition table")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -66,7 +65,6 @@ def main() -> None:
         ("0x8000", "partitions.bin"),
         ("0xe000", "boot_app0.bin"),
         ("0x10000", "firmware.bin"),
-        (args.fs_offset, "littlefs.bin"),
     ]
 
     build_dir = Path("firmware/.pio/build") / args.env

@@ -5,8 +5,8 @@
 void storageBegin();
 
 // Capacity queries walk filesystem metadata (slow — FAT free-space scans can
-// take seconds), so results are cached: the accessors below return the cache,
-// refreshed from loop() every ~30s or when marked dirty (e.g. after uploads).
+// take seconds), so results are cached. AnglerOS is the only writer, so loop()
+// refreshes the cache only after something calls storageMarkDirty().
 void storageMetricsTick();
 void storageMarkDirty();
 

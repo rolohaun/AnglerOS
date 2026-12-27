@@ -11,21 +11,24 @@
 
   function widgetKey(el) { return el && el.dataset ? el.dataset.widget : null; }
 
-  function resizeMasonryItem(widget) {
-    if (!widget) return;
+  // Measure every panel first, then write every span. Widgets are align-self:
+  // start, so their height doesn't depend on the span and one reflow is enough.
+  function layoutMasonry() {
     const style = getComputedStyle(gridEl);
     const rowHeight = parseFloat(style.gridAutoRows) || 8;
     const rowGap = parseFloat(style.rowGap) || 0;
-    widget.style.gridRowEnd = 'auto';
-    const rows = Math.ceil((widget.getBoundingClientRect().height + rowGap) / (rowHeight + rowGap));
-    widget.style.gridRowEnd = 'span ' + Math.max(1, rows);
+    const widgets = Array.from(gridEl.querySelectorAll('[data-widget]'));
+    const heights = widgets.map((w) => w.getBoundingClientRect().height);
+    widgets.forEach((w, i) => {
+      const rows = Math.ceil((heights[i] + rowGap) / (rowHeight + rowGap));
+      const span = 'span ' + Math.max(1, rows);
+      if (w.style.gridRowEnd !== span) w.style.gridRowEnd = span;
+    });
   }
 
   function resizeMasonry() {
     cancelAnimationFrame(masonryFrame);
-    masonryFrame = requestAnimationFrame(() => {
-      gridEl.querySelectorAll('[data-widget]').forEach(resizeMasonryItem);
-    });
+    masonryFrame = requestAnimationFrame(layoutMasonry);
   }
 
   function wireMasonry() {
@@ -135,6 +138,11 @@
     wireMasonry();
   }
 
+  // fetch() sets the form content type itself for a URLSearchParams body.
+  function postForm(url, params) {
+    return fetch(url, { method: 'POST', body: new URLSearchParams(params) });
+  }
+
   // ---- WebSocket link to the printer ----
   const logEl = document.getElementById('term-log');
   const linkEl = document.getElementById('link-state');
@@ -173,13 +181,32 @@
   });
 
   // ---- Console log ----
+  // Lines are queued and written once per frame, so a burst of printer output
+  // (M503, G29 reports) costs one reflow instead of one per line.
+  const MAX_LOG_LINES = 500;
+  let logQueue = [];
+  let logFrame = 0;
+
   function appendLog(text, cls) {
+    logQueue.push([text, cls]);
+    // Background tabs don't get animation frames; keep the queue bounded.
+    if (logQueue.length > MAX_LOG_LINES) logQueue.shift();
+    if (!logFrame) logFrame = requestAnimationFrame(flushLog);
+  }
+
+  function flushLog() {
+    logFrame = 0;
     const atBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
-    const div = document.createElement('div');
-    div.className = 'log-line' + (cls ? ' ' + cls : '');
-    div.textContent = text;
-    logEl.appendChild(div);
-    while (logEl.childElementCount > 500) logEl.removeChild(logEl.firstChild);
+    const batch = document.createDocumentFragment();
+    logQueue.forEach(([text, cls]) => {
+      const div = document.createElement('div');
+      div.className = 'log-line' + (cls ? ' ' + cls : '');
+      div.textContent = text;
+      batch.appendChild(div);
+    });
+    logQueue = [];
+    logEl.appendChild(batch);
+    while (logEl.childElementCount > MAX_LOG_LINES) logEl.removeChild(logEl.firstChild);
     if (atBottom) logEl.scrollTop = logEl.scrollHeight;
   }
 
@@ -209,12 +236,8 @@
     if (b) { tBed.textContent = Math.round(b[1]); tBedSet.textContent = Math.round(b[2]); }
   }
 
-  // While a job streams, Marlin auto-reports temps (M155) and polling M105
-  // would inject stray "ok" acks that corrupt the job's flow control.
-  setInterval(() => {
-    if (jobActive) return;
-    if (ws && ws.readyState === WebSocket.OPEN) send('M105', true);
-  }, 8000);
+  // No M105 polling here: the firmware polls the printer itself (and switches to
+  // M155 auto-reports during a print) and broadcasts the replies to every client.
 
   // ---- Console input ----
   document.getElementById('term-form').addEventListener('submit', (e) => {
@@ -240,6 +263,60 @@
   }));
   document.getElementById('motors-off').addEventListener('click', () => send('M84'));
 
+  // ---- Z offset fine-tuning ----
+  // The firmware moves the nozzle, keeps the running total, and stores it.
+  const zoValue = document.getElementById('zo-value');
+  const zoStatus = document.getElementById('zo-status');
+  const zoSave = document.getElementById('zo-save');
+  const zoButtons = document.querySelectorAll('[data-zo]');
+  let zoBusy = 0;       // requests in flight
+  let zoError = '';
+  let zoWasSaving = false;
+  let zoSavedMs = 0;
+  let zoPrinting = false;
+
+  function updateZOffset(z) {
+    if (!z) return;
+    if (zoWasSaving && !z.saving && !z.save_failed) zoSavedMs = Date.now();
+    zoWasSaving = z.saving;
+    const mm = z.adjust || 0;
+    zoValue.textContent = z.ready ? (mm > 0 ? '+' : '') + mm.toFixed(2) + ' mm' : '--';
+    zoButtons.forEach((b) => { b.disabled = !z.ready || z.saving; });
+    zoSave.disabled = !z.ready || z.saving || zoPrinting || !mm;
+
+    let note = 'Change it while the first layer prints.';
+    if (zoError) note = zoError;
+    else if (!z.ready) note = 'Waiting for the printer.';
+    else if (z.saving) note = 'Saving...';
+    else if (z.save_failed) note = 'The printer did not confirm the save. Try again.';
+    else if (mm && zoPrinting) note = 'Not saved yet. Save after the print.';
+    else if (mm && !z.live) note = 'Not saved yet. Takes effect the next time it homes.';
+    else if (mm) note = 'Not saved yet.';
+    else if (Date.now() - zoSavedMs < 15000) note = 'Saved. Home before moving.';
+    else if (!z.live) note = 'Changes take effect the next time it homes.';
+    zoStatus.textContent = note;
+  }
+
+  async function postZOffset(params) {
+    zoBusy++;
+    zoError = '';
+    let latest = null;
+    try {
+      const r = await postForm('/api/zoffset', params);
+      const data = await r.json();
+      if (r.ok) latest = data.z_offset;
+      else zoError = 'Not changed: ' + (data.err || r.status) + '.';
+    } catch (e) {
+      zoError = 'Could not reach the dongle.';
+    }
+    zoBusy--;
+    if (latest) updateZOffset(latest);
+    else zoStatus.textContent = zoError;
+  }
+
+  zoButtons.forEach((b) => b.addEventListener('click', () => postZOffset({ adjust: b.dataset.zo })));
+  zoSave.addEventListener('click', () => postZOffset({ save: 'true' }));
+
   // ---- Onboard printer light ----
   const flashSlider = document.getElementById('flash-brightness');
   const flashLabel = document.getElementById('flash-brightness-label');
@@ -260,19 +337,14 @@
     if (flashToggle) flashToggle.textContent = brightness > 0 ? 'On' : 'Turn on';
     if (flashStatus) flashStatus.textContent = status || (brightness > 0 ? 'Printer light on' : 'Printer light off');
     if (brightness > 0) lastFlashBrightness = brightness;
-    resizeMasonry();
   }
 
   async function saveFlashBrightness(value, quiet) {
+    clearTimeout(flashTimer);  // this save supersedes any queued slider save
     const brightness = clampPercent(value);
     applyFlashUi(brightness, quiet ? undefined : 'Setting brightness...');
     try {
-      const body = new URLSearchParams({ brightness: String(brightness) });
-      const r = await fetch('/api/flash', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body,
-      });
+      const r = await postForm('/api/flash', { brightness });
       if (!r.ok) throw new Error(r.status);
       applyFlashUi(brightness);
     } catch (e) {
@@ -352,7 +424,7 @@
   }
 
   function runMacro(m) {
-    m.gcode.split('\n').map((l) => l.trim()).filter(Boolean).forEach(send);
+    m.gcode.split('\n').map((l) => l.trim()).filter(Boolean).forEach((l) => send(l));
   }
 
   function renderMacros() {
@@ -496,12 +568,7 @@
       const startPrint = () => {
         if (jobActive) { appendLog('! a job is already running', 'err'); return; }
         if (!confirm('Start printing ' + f.name + '?')) return;
-        const body = new URLSearchParams({ name: f.name });
-        fetch('/api/print/start', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body,
-        }).then((r) => r.json()).then((d) => {
+        postForm('/api/print/start', { name: f.name }).then((r) => r.json()).then((d) => {
           if (!d.ok) appendLog('! ' + (d.err || 'could not start print'), 'err');
           else appendLog('Printing ' + f.name, 'sent');
         }).catch(() => appendLog('! could not start print', 'err'));
@@ -510,12 +577,7 @@
       row.querySelector('.gcode-print').addEventListener('click', startPrint);
       row.querySelector('.gcode-del').addEventListener('click', () => {
         if (!confirm('Delete ' + f.name + '?')) return;
-        const body = new URLSearchParams({ name: f.name });
-        fetch('/api/gcode/delete', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body,
-        }).then(() => loadFiles());
+        postForm('/api/gcode/delete', { name: f.name }).then(() => loadFiles());
       });
       gcodeListEl.appendChild(row);
     });
@@ -552,6 +614,7 @@
             'Uploaded ' + file.name + ' - avg ' + fmtBytes(file.size / elapsed) + '/s';
           loadFiles();
         }
+        else if (xhr.status === 409) filesStatusEl.textContent = 'Busy: another upload is running, or this file is printing';
         else if (xhr.status === 507) filesStatusEl.textContent = 'Not enough storage for ' + file.name;
         else filesStatusEl.textContent = 'Upload failed (' + xhr.status + ')';
       };
@@ -563,6 +626,8 @@
   window.addEventListener('angleros:status', (e) => {
     const s = e.detail || {};
     updateJob(s.print);
+    zoPrinting = !!s.print && (s.print.state === 'printing' || s.print.state === 'paused');
+    if (!zoBusy) updateZOffset(s.z_offset);
   });
 
   // ---- Init ----

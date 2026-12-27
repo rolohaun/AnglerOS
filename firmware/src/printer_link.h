@@ -8,6 +8,9 @@ void printerLinkBegin(uint32_t uartBaud);
 // Call frequently from loop(): pumps both transports and dispatches lines.
 void printerLinkPump();
 
+// Idle loop() for up to `ms`; USB data from the printer ends the wait early.
+void printerLinkWait(uint32_t ms);
+
 // Register a handler for each line received from the printer.
 void printerLinkOnLine(void (*cb)(const String &));
 

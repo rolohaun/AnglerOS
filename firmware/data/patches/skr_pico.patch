@@ -1,0 +1,100 @@
+diff --git a/Marlin/src/HAL/RP2040/HAL.cpp b/Marlin/src/HAL/RP2040/HAL.cpp
+index 9ce68e9..cce057c 100644
+--- a/Marlin/src/HAL/RP2040/HAL.cpp
++++ b/Marlin/src/HAL/RP2040/HAL.cpp
+@@ -36,6 +36,7 @@ extern "C" {
+   #include "pico/multicore.h"
+   #include "hardware/adc.h"
+   #include "pico/time.h"
++  #include "hardware/sync.h"
+ }
+ 
+ #if HAL_SD_HOST_DRIVE
+@@ -56,15 +57,47 @@ volatile uint32_t core1_last_heartbeat = 0; // Timestamp of Core 1's last activi
+ #if ENABLED(MARLIN_DEV_MODE)
+   volatile bool core1_freeze_test = false;  // Flag to freeze Core 1 for watchdog testing
+ #endif
++static bool core1_started = false;          // Set once Core 1 has been launched
+ volatile uint8_t current_pin;
+ volatile bool MarlinHAL::adc_has_result;
+ volatile uint8_t adc_channels_enabled[5] = {false}; // Track which ADC channels are enabled
+ 
++// Flash can't be read while it is erased or programmed, so Core 1 has to wait in RAM
++// with interrupts off until Core 0 has finished writing.
++static volatile bool core1_park_request = false, core1_parked = false;
++
++static void __no_inline_not_in_flash_func(core1_park)() {
++  const uint32_t intstate = save_and_disable_interrupts();
++  core1_parked = true;
++  while (core1_park_request) { /* nada */ }
++  core1_parked = false;
++  restore_interrupts(intstate);
++}
++
++// Call from Core 0 before writing flash. Returns false if Core 1 is running but didn't stop.
++bool core1_pause() {
++  if (!core1_started) return true;
++  core1_park_request = true;
++  const uint32_t start = time_us_32();
++  while (!core1_parked) {
++    if (time_us_32() - start > 500000) { core1_park_request = false; return false; }
++  }
++  return true;
++}
++
++// Call from Core 0 after writing flash.
++void core1_resume() {
++  core1_park_request = false;
++  while (core1_parked) { /* nada */ }
++}
++
+ // Core 1 ADC reading task - dynamically reads all enabled channels with oversampling
+ void core1_adc_task() {
+   static uint32_t last_temp_update = 0;
+ 
+   while (true) {
++    if (core1_park_request) core1_park();
++
+     #if ENABLED(MARLIN_DEV_MODE)
+       // Check if we should freeze for watchdog test
+       if (core1_freeze_test) {
+@@ -256,6 +289,7 @@ void MarlinHAL::adc_init() {
+   ::adc_init();
+   adc_fifo_setup(true, false, 1, false, false);
+   // Launch Core 1 for continuous ADC reading
++  core1_started = true;
+   multicore_launch_core1(core1_adc_task);
+   adc_has_result = true; // Results are always available with continuous sampling
+ }
+diff --git a/Marlin/src/HAL/RP2040/eeprom/eeprom_flash.cpp b/Marlin/src/HAL/RP2040/eeprom/eeprom_flash.cpp
+index bf52109..249258c 100644
+--- a/Marlin/src/HAL/RP2040/eeprom/eeprom_flash.cpp
++++ b/Marlin/src/HAL/RP2040/eeprom/eeprom_flash.cpp
+@@ -44,6 +44,9 @@
+   #define MARLIN_EEPROM_SIZE size_t(E2END + 1)
+ #endif
+ 
++bool core1_pause();   // In HAL.cpp
++void core1_resume();
++
+ static uint8_t eeprom_buffer[MARLIN_EEPROM_SIZE];
+ static bool eeprom_data_written = false;
+ static bool eeprom_initialized = false;
+@@ -61,6 +64,9 @@ bool PersistentStore::access_start() {
+ 
+ bool PersistentStore::access_finish() {
+   if (eeprom_data_written) {
++    // Core 1 runs from flash, so it must be stopped before flash is written
++    if (!core1_pause()) return false;
++
+     TERN_(HAS_PAUSE_SERVO_OUTPUT, PAUSE_SERVO_OUTPUT());
+ 
+     // Disable interrupts during flash write
+@@ -72,6 +78,7 @@ bool PersistentStore::access_finish() {
+ 
+     // Restore interrupts
+     restore_interrupts(intstate);
++    core1_resume();
+ 
+     TERN_(HAS_PAUSE_SERVO_OUTPUT, RESUME_SERVO_OUTPUT());
+     eeprom_data_written = false;

@@ -1,14 +1,16 @@
 name: Build Marlin from test configs
 
 # Validates that AnglerOS-generated configs actually compile: clone Marlin at
-# bugfix-2.1.x, drop each test config in, build its env. Convergence loop for the
-# config generator across the supported boards.
+# the release the test configs target, apply the board's fix if it has one, drop
+# each test config in, build its env. Convergence loop for the config generator
+# across the supported boards.
 
 on:
   push:
     branches: [main]
     paths:
       - 'test/**'
+      - 'firmware/data/patches/**'
       - '.github/workflows/build-marlin.yml'
   workflow_dispatch:
 
@@ -22,6 +24,7 @@ jobs:
           - name: delta-skr-pico
             config: test/delta-skr-pico.config.ini
             env: SKR_Pico
+            patch: firmware/data/patches/skr_pico.patch
           - name: cartesian-skr-mini-e3-v3
             config: test/cartesian-skr-mini-e3-v3.config.ini
             env: STM32G0B1RE_btt
@@ -39,8 +42,12 @@ jobs:
       - name: Install PlatformIO
         run: pip install --upgrade platformio
 
-      - name: Clone Marlin @ bugfix-2.1.x
-        run: git clone --depth 1 --branch bugfix-2.1.x https://github.com/MarlinFirmware/Marlin.git marlin-build
+      - name: Clone Marlin @ 2.1.3
+        run: git clone --depth 1 --branch 2.1.3 https://github.com/MarlinFirmware/Marlin.git marlin-build
+
+      - name: Apply board fix
+        if: matrix.patch
+        run: git -C marlin-build apply "$GITHUB_WORKSPACE/${{ matrix.patch }}"
 
       - name: Apply AnglerOS config.ini
         run: cp "${{ matrix.config }}" marlin-build/Marlin/config.ini

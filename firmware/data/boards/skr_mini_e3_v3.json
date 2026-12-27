@@ -6,8 +6,6 @@
   "driver": "TMC2209",
   "driver_interface": "uart",
   "pio_env": "STM32G0B1RE_btt",
-  "marlin_ref": "bugfix-2.1.x",
-  "marlin_ref_note": "Built from Marlin bugfix-2.1.x for consistency across AnglerOS boards.",
   "axes": ["X", "Y", "Z", "E0"],
   "serial_port": 2,
   "fw_artifact": "firmware.bin",

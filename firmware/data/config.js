@@ -13,7 +13,10 @@
 
   let schema = null;      // printer.schema.json
   let board = null;       // boards/<id>.json
-  let marlinTag = null;   // e.g. "2.1.2.5"
+  // Marlin release to build: the latest stable once GitHub answers, otherwise
+  // this one. 2.1.3 is the first stable release that supports the SKR Pico.
+  const FALLBACK_TAG = '2.1.3';
+  let marlinTag = null;
   const values = {};      // field id -> current value
 
   // ---- Loading ----
@@ -38,8 +41,9 @@
 
   function kinematics() { return kinSel.value; }
 
-  // The Marlin source ref this board builds against.
-  function marlinRef() { return board.marlin_ref || marlinTag || 'bugfix-2.1.x'; }
+  // The Marlin source ref to build. A board profile can pin a branch or tag with
+  // `marlin_ref` when the latest stable release doesn't support it.
+  function marlinRef() { return board.marlin_ref || marlinTag || FALLBACK_TAG; }
 
   function conditionApplies(when) {
     if (!when) return true;
@@ -171,14 +175,10 @@
     const kin = kinematics();
     const lines = [];
     const date = new Date().toISOString().slice(0, 10);
-    // Which Marlin the board actually builds against. Some boards (RP2040 / SKR
-    // Pico) require a specific branch because stable Marlin doesn't support them
-    // yet. Otherwise use the latest stable release. The Configurations repo
-    // names release branches "release-<tag>" (no bare "<tag>" tag exists).
+    // The Configurations repo names release branches "release-<tag>" (no bare
+    // "<tag>" tag exists); development branches have the same name in both repos.
     const sourceRef = marlinRef();
-    const exampleRef = board.marlin_ref
-      ? board.marlin_ref
-      : (marlinTag ? 'release-' + marlinTag : 'bugfix-2.1.x');
+    const exampleRef = /^\d/.test(sourceRef) ? 'release-' + sourceRef : sourceRef;
 
     lines.push('# AnglerOS generated config.ini — ' + date);
     lines.push(`# Board: ${board.name} | Kinematics: ${kin} | Marlin source tag: ${sourceRef} | config ref: ${exampleRef}`);
@@ -214,7 +214,10 @@
     lines.push('EEPROM_SETTINGS = on');
     lines.push('EEPROM_CHITCHAT = on');
     lines.push('DISABLE_M503 = off');
+    lines.push('# Live Z offset adjustment (M290) for the dashboard');
+    lines.push('BABYSTEPPING = on');
     if (board.eeprom_emulation) lines.push(`${board.eeprom_emulation} = on`);
+    if (board.eeprom_size) lines.push(`MARLIN_EEPROM_SIZE = ${board.eeprom_size}`);
     lines.push('');
 
     // Motion arrays assembled from the per-axis fields.
@@ -245,10 +248,9 @@
     lines.push(`Z_CURRENT = ${cz}`);
     lines.push(`E0_CURRENT = ${values.e_current}`);
     for (const ax2 of board.axes) lines.push(`${ax2}_MICROSTEPS = ${values.microsteps}`);
-    if (values.stealthchop) {
-      lines.push('STEALTHCHOP_XY = on');
-      lines.push('STEALTHCHOP_Z = on');
-      lines.push('STEALTHCHOP_E = on');
+    // Written either way: Marlin's base config has StealthChop enabled.
+    for (const group of ['XY', 'Z', 'E']) {
+      lines.push(`STEALTHCHOP_${group} = ${values.stealthchop ? 'on' : 'off'}`);
     }
     if (values.sensorless_homing) lines.push('SENSORLESS_HOMING = on');
     lines.push('');
@@ -291,10 +293,25 @@
 
   // ---- Persistence ----
   async function loadSaved() {
-    try {
-      const saved = await loadJSON('/api/config');
-      if (saved && saved.values) Object.assign(values, saved.values);
-    } catch (e) { /* none saved yet */ }
+    try { return (await loadJSON('/api/config')) || {}; } catch (e) { return {}; }
+  }
+
+  function selectIfPresent(sel, value) {
+    if (Array.from(sel.options).some((o) => o.value === value)) sel.value = value;
+  }
+
+  function loadBoard() { return loadJSON('/boards/' + boardSel.value + '.json'); }
+
+  function showVersion() {
+    versionEl.title = board.marlin_ref_note || '';
+    if (board.marlin_ref) {
+      versionEl.textContent = `builds from ${board.marlin_ref}`
+        + (marlinTag ? ` · latest stable ${marlinTag}` : '');
+    } else {
+      versionEl.textContent = marlinTag
+        ? 'latest stable: ' + marlinTag
+        : 'using ' + FALLBACK_TAG + ' (could not check for a newer release)';
+    }
   }
 
   async function save() {
@@ -332,12 +349,19 @@
     try {
       const tmpl = await (await fetch(templateUrl, { cache: 'no-store' })).text();
       const ini = generateIni();
+      let patch = '';
+      if (board.marlin_patch) {
+        const res = await fetch(board.marlin_patch, { cache: 'no-store' });
+        if (!res.ok) throw new Error('Marlin fix for this board is missing (HTTP ' + res.status + ')');
+        patch = (await res.text()).replace(/\n$/, '');
+      }
       const hint = (board.flash_hint || '').replace(/\r?\n/g, ' ').replace(/'/g, '');
       const script = tmpl
         .replace('__MARLIN_REF__', () => marlinRef())
         .replace('__PIO_ENV__', () => board.pio_env)
         .replace('__FW_ARTIFACT__', () => board.fw_artifact || 'firmware.bin')
         .replace('__FLASH_HINT__', () => hint)
+        .replace('__MARLIN_PATCH__', () => patch)
         .replace('__CONFIG_INI__', () => ini);
       saveBlob(script, outName);
       statusEl.textContent = 'Downloaded ' + outName + ' — ' + howto;
@@ -349,31 +373,35 @@
   // ---- Init ----
   async function init() {
     try {
-      schema = await loadJSON('/schema/printer.schema.json');
-      board = await loadJSON('/boards/' + boardSel.value + '.json');
+      const [loadedSchema, saved] = await Promise.all([
+        loadJSON('/schema/printer.schema.json'), loadSaved(),
+      ]);
+      schema = loadedSchema;
+      Object.assign(values, saved.values);
+      selectIfPresent(boardSel, saved.board);
+      selectIfPresent(kinSel, saved.kinematics);
+      board = await loadBoard();
     } catch (e) {
       formEl.innerHTML = '<p class="note">Could not load configuration schema: ' + e.message + '</p>';
       return;
     }
     seedDefaults();
-    await loadSaved();
-
-    marlinTag = await fetchMarlinVersion();
-    if (board.marlin_ref) {
-      versionEl.textContent = `builds from ${board.marlin_ref}`
-        + (marlinTag ? ` · latest stable ${marlinTag}` : '');
-      if (board.marlin_ref_note) versionEl.title = board.marlin_ref_note;
-    } else {
-      versionEl.textContent = marlinTag
-        ? 'latest stable: ' + marlinTag
-        : 'version unavailable (offline?) — using bugfix-2.1.x';
-    }
-
+    showVersion();
     render();
+
+    // GitHub may be slow or unreachable (setup AP has no internet), so the form
+    // never waits for it.
+    fetchMarlinVersion().then((tag) => {
+      if (!tag) return;
+      marlinTag = tag;
+      showVersion();
+      regenerate();
+    });
 
     kinSel.addEventListener('change', render);
     boardSel.addEventListener('change', async () => {
-      board = await loadJSON('/boards/' + boardSel.value + '.json');
+      board = await loadBoard();
+      showVersion();
       render();
     });
     document.getElementById('cfg-save').addEventListener('click', save);
@@ -384,5 +412,16 @@
       downloadBuilder('/build-template.sh', 'angleros-build.sh', 'run: bash angleros-build.sh'));
   }
 
-  init();
+  // Load only when the tab is first opened: it needs three device requests and a
+  // GitHub call that the dashboard has no use for.
+  let started = false;
+  function start() {
+    if (started) return;
+    started = true;
+    init();
+  }
+  window.addEventListener('angleros:view', (e) => {
+    if (e.detail.view === 'configuration') start();
+  });
+  if (document.getElementById('view-configuration').classList.contains('active')) start();
 })();
