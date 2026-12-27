@@ -29,6 +29,7 @@ static bool s_foldNeeded = false;  // printer's height doesn't include s_adjust
 static uint32_t s_saveMs = 0;    // when a save was sent; 0 = none in progress
 static bool s_saveFailed = false;
 static uint32_t s_queryMs = 0;
+static uint32_t s_consoleMs = 0;  // last console command that changed a height
 static const char *s_link = "";
 
 static String heightCommand() {
@@ -110,6 +111,8 @@ void zOffsetTick() {
 
   if (s_store != Store::Unknown || !printerStateTemperaturesValid()) return;
   if (s_queryMs && millis() - s_queryMs < QUERY_INTERVAL_MS) return;
+  // Let a burst of settings finish, so an answer can't come from the middle of it.
+  if (s_consoleMs && millis() - s_consoleMs < 1500) return;
   s_queryMs = millis() | 1;
   s_live = true;  // until the printer says it doesn't know M290
   printerLinkSend("M290 R");
@@ -164,6 +167,7 @@ void zOffsetConsoleCommand(const char *line) {
     s_adjust = 0;
     s_foldNeeded = false;
     s_queryMs = 0;
+    s_consoleMs = millis() | 1;
   }
 }
 

@@ -2,10 +2,12 @@
 
 (function () {
   const DEFAULT_THEME = '#3fd06a';
+  let polling = false;  // used by poll(), which show() can call right away
   const views = {
     dashboard: 'Dashboard',
     configuration: 'Configuration',
-    updates: 'Updates',
+    updates: 'Marlin Settings',
+    calibrate: 'Calibration',
     system: 'System',
   };
 
@@ -281,8 +283,6 @@
     setText('sys-network', network + (s.printer_available === false ? ' / printer link unavailable' : ''));
   }
 
-  let polling = false;
-
   async function poll() {
     // Never stack requests on a slow link, and leave the ESP32 alone while the
     // tab is in the background (visibilitychange below refreshes on return).
@@ -406,7 +406,7 @@
   fwu.install.addEventListener('click', () => {
     if (confirm('Install the AnglerOS update? The dongle restarts when it is done.')) fwuAction('install');
   });
-  window.addEventListener('angleros:view', (e) => { if (e.detail.view === 'updates') fwuRefresh(); });
+  window.addEventListener('angleros:view', (e) => { if (e.detail.view === 'system') fwuRefresh(); });
   fwuRefresh();
 
   poll();

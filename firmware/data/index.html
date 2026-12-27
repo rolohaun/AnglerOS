@@ -22,7 +22,10 @@
           <span class="nav-ico">C</span> Configuration
         </button>
         <button class="nav-item" data-view="updates">
-          <span class="nav-ico">U</span> Updates
+          <span class="nav-ico">M</span> Marlin Settings
+        </button>
+        <button class="nav-item" data-view="calibrate">
+          <span class="nav-ico">&#9651;</span> Calibration
         </button>
         <button class="nav-item" data-view="system">
           <span class="nav-ico">S</span> System
@@ -53,6 +56,46 @@
         </div>
 
         <div class="dash-grid" id="dashboard-grid">
+          <section class="card widget term-card" data-widget="terminal" draggable="true">
+            <div class="card-title">
+              <span><span class="widget-ico">&gt;_</span>Console</span>
+              <span class="card-actions">
+                <span id="link-state" class="link-pill link-off">disconnected</span>
+                <span class="drag-handle" title="Drag panel">::</span>
+              </span>
+            </div>
+            <form id="term-form" class="term-input">
+              <span class="term-prompt">&gt;&gt;</span>
+              <input id="term-cmd" placeholder="Send code..." autocomplete="off" spellcheck="false" />
+              <button class="btn-primary" type="submit">Send</button>
+            </form>
+            <div id="term-log" class="term-log"></div>
+          </section>
+
+          <section class="card widget temps-card" data-widget="temps" draggable="true">
+            <div class="card-title">
+              <span><span class="widget-ico">T</span>Temperatures</span>
+              <span class="drag-handle" title="Drag panel">::</span>
+            </div>
+            <div class="temp-table">
+              <div class="temp-row temp-head"><span>Name</span><span>Current</span><span>Target</span></div>
+              <div class="temp-row">
+                <span>Hotend</span>
+                <span><b id="t-hotend">--</b> C</span>
+                <span><b id="t-hotend-set">--</b> C</span>
+              </div>
+              <div class="temp-row">
+                <span>Bed</span>
+                <span><b id="t-bed">--</b> C</span>
+                <span><b id="t-bed-set">--</b> C</span>
+              </div>
+            </div>
+            <div class="temp-chart" aria-hidden="true">
+              <span class="chart-line hotend-line"></span>
+              <span class="chart-line bed-line"></span>
+            </div>
+          </section>
+
           <section class="card widget print-card" data-widget="print" draggable="true">
             <div class="card-title">
               <span><span class="widget-ico">O</span>Print Status</span>
@@ -86,30 +129,6 @@
             </div>
             <div id="gcode-list" class="gcode-list"></div>
             <small id="files-status" class="muted"></small>
-          </section>
-
-          <section class="card widget temps-card" data-widget="temps" draggable="true">
-            <div class="card-title">
-              <span><span class="widget-ico">T</span>Temperatures</span>
-              <span class="drag-handle" title="Drag panel">::</span>
-            </div>
-            <div class="temp-table">
-              <div class="temp-row temp-head"><span>Name</span><span>Current</span><span>Target</span></div>
-              <div class="temp-row">
-                <span>Hotend</span>
-                <span><b id="t-hotend">--</b> C</span>
-                <span><b id="t-hotend-set">--</b> C</span>
-              </div>
-              <div class="temp-row">
-                <span>Bed</span>
-                <span><b id="t-bed">--</b> C</span>
-                <span><b id="t-bed-set">--</b> C</span>
-              </div>
-            </div>
-            <div class="temp-chart" aria-hidden="true">
-              <span class="chart-line hotend-line"></span>
-              <span class="chart-line bed-line"></span>
-            </div>
           </section>
 
           <section class="card widget toolhead-card" data-widget="toolhead" draggable="true">
@@ -198,22 +217,6 @@
             </div>
           </section>
 
-          <section class="card widget term-card" data-widget="terminal" draggable="true">
-            <div class="card-title">
-              <span><span class="widget-ico">&gt;_</span>Console</span>
-              <span class="card-actions">
-                <span id="link-state" class="link-pill link-off">disconnected</span>
-                <span class="drag-handle" title="Drag panel">::</span>
-              </span>
-            </div>
-            <form id="term-form" class="term-input">
-              <span class="term-prompt">&gt;&gt;</span>
-              <input id="term-cmd" placeholder="Send code..." autocomplete="off" spellcheck="false" />
-              <button class="btn-primary" type="submit">Send</button>
-            </form>
-            <div id="term-log" class="term-log"></div>
-          </section>
-
           <section class="card widget macros-card" data-widget="macros" draggable="true">
             <div class="card-title">
               <span><span class="widget-ico">&lt;&gt;</span>Macros</span>
@@ -244,18 +247,6 @@
       </section>
 
       <section class="view" id="view-updates">
-        <div class="update-toolbar">
-          <div>
-            <strong>AnglerOS update</strong>
-            <p id="fwu-version">Checking the installed version...</p>
-          </div>
-          <div class="update-actions">
-            <button id="fwu-check" class="btn-secondary" type="button">Check GitHub</button>
-            <button id="fwu-install" class="btn-primary" type="button" disabled>Install update</button>
-          </div>
-          <small id="fwu-status" class="muted" role="status"></small>
-          <div class="job-progress" id="fwu-progress" hidden><span id="fwu-bar" style="width:0%"></span></div>
-        </div>
         <div class="update-toolbar">
           <div>
             <strong>Runtime Marlin settings</strong>
@@ -361,7 +352,82 @@
         </div>
       </section>
 
+      <section class="view" id="view-calibrate">
+        <section class="system-panel cal-panel">
+          <div class="card-title"><span><span class="widget-ico">&#9651;</span>Delta Calibration</span></div>
+
+          <div class="cal-body" id="cal-intro">
+            <p>Measure seven points with a sheet of paper, and AnglerOS works out the radius, endstop offsets, tower angles and, if needed, the height. Nothing changes until you save.</p>
+            <ol>
+              <li>Clear the bed, clean the tip of the nozzle, and let it cool down.</li>
+              <li>At each point, slide paper under the nozzle and lower it until the paper just drags.</li>
+              <li>Use the same paper, and the same amount of drag, every time.</li>
+            </ol>
+            <label class="cal-check"><input type="checkbox" id="cal-known"> This printer already prints well (starts 3 mm above the bed instead of 10)</label>
+            <div class="cal-actions">
+              <button id="cal-start" class="btn-primary" type="button" disabled>Home and start</button>
+              <button id="cal-undo" class="btn-secondary" type="button" hidden>Put the old settings back</button>
+            </div>
+          </div>
+
+          <div class="cal-body cal-measure" id="cal-measure" hidden>
+            <svg id="cal-map" class="cal-map" viewBox="-54 -54 108 108" role="img" aria-label="Test points on the bed, seen from above"></svg>
+            <div class="cal-controls">
+              <strong id="cal-step"></strong>
+              <span id="cal-z" class="cal-z">Z --</span>
+              <p class="muted" id="cal-hint">Lower the nozzle until the paper just drags.</p>
+              <div class="cal-jog">
+                <span>Down</span>
+                <button type="button" data-cal="-1">&#9660; 1</button><button type="button" data-cal="-0.1">&#9660; 0.1</button><button type="button" data-cal="-0.02">&#9660; 0.02</button>
+                <span>Up</span>
+                <button type="button" data-cal="1">&#9650; 1</button><button type="button" data-cal="0.1">&#9650; 0.1</button><button type="button" data-cal="0.02">&#9650; 0.02</button>
+              </div>
+              <div class="cal-actions">
+                <button id="cal-next" class="btn-primary" type="button">Paper drags: next point</button>
+                <button id="cal-back" class="btn-secondary" type="button">Previous point</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="cal-body" id="cal-result" hidden>
+            <p id="cal-flat"></p>
+            <table id="cal-table" class="cal-table"></table>
+            <label class="cal-check"><input type="checkbox" id="cal-height"> Also set the height, so the paper drags at Z 0. Leave off to keep your first-layer height.</label>
+            <fieldset class="cal-part">
+              <legend>Printed part size (optional)</legend>
+              <p class="muted">To correct the size of prints, measure a part printed with the current settings.</p>
+              <label>Should be <input id="cal-size" type="number" step="0.01" min="1" value="20"> mm</label>
+              <label>X width <input id="cal-mx" type="number" step="0.01" min="0"> mm</label>
+              <label>Y width <input id="cal-my" type="number" step="0.01" min="0"> mm</label>
+            </fieldset>
+            <p id="cal-warn" class="cal-bad" role="alert"></p>
+            <div class="cal-actions">
+              <button id="cal-save" class="btn-primary" type="button">Save to printer</button>
+              <button id="cal-again" class="btn-secondary" type="button">Measure again</button>
+              <button id="cal-discard" class="btn-secondary" type="button">Discard</button>
+            </div>
+          </div>
+
+          <div class="cal-foot">
+            <span id="cal-status" class="muted" role="status"></span>
+            <button id="cal-cancel" class="btn-secondary" type="button" hidden>Cancel and home</button>
+          </div>
+        </section>
+      </section>
+
       <section class="view" id="view-system">
+        <div class="update-toolbar">
+          <div>
+            <strong>AnglerOS update</strong>
+            <p id="fwu-version">Checking the installed version...</p>
+          </div>
+          <div class="update-actions">
+            <button id="fwu-check" class="btn-secondary" type="button">Check GitHub</button>
+            <button id="fwu-install" class="btn-primary" type="button" disabled>Install update</button>
+          </div>
+          <small id="fwu-status" class="muted" role="status"></small>
+          <div class="job-progress" id="fwu-progress" hidden><span id="fwu-bar" style="width:0%"></span></div>
+        </div>
         <div class="system-grid">
           <section class="system-panel system-metrics">
             <div class="card-title">
@@ -555,6 +621,8 @@
   <script src="/marlin_settings.js"></script>
   <script src="/app.js"></script>
   <script src="/config.js"></script>
+  <script src="/delta_math.js"></script>
+  <script src="/calibrate.js"></script>
   <script src="/dashboard.js"></script>
   <script src="/update.js"></script>
 </body>

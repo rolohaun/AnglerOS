@@ -5,7 +5,9 @@
   // ---- Draggable dashboard panels ----
   const gridEl = document.getElementById('dashboard-grid');
   const resetLayoutBtn = document.getElementById('layout-reset');
-  const DEFAULT_LAYOUT = ['print', 'files', 'temps', 'toolhead', 'machine', 'light', 'terminal', 'macros', 'extruder'];
+  const DEFAULT_LAYOUT = ['terminal', 'temps', 'print', 'files', 'toolhead', 'machine', 'light', 'macros', 'extruder'];
+  // Renamed when the default order changes, so everyone gets the new one once.
+  const LAYOUT_KEY = 'angleros.dashboard.layout.2';
   let draggedWidget = null;
   let masonryFrame = 0;
 
@@ -46,7 +48,7 @@
   function saveLayout() {
     try {
       const order = Array.from(gridEl.querySelectorAll('[data-widget]')).map(widgetKey);
-      localStorage.setItem('angleros.dashboard.layout', JSON.stringify(order));
+      localStorage.setItem(LAYOUT_KEY, JSON.stringify(order));
     } catch (e) {}
   }
 
@@ -69,7 +71,7 @@
   }
 
   function loadLayout() {
-    try { applyLayout(JSON.parse(localStorage.getItem('angleros.dashboard.layout'))); } catch (e) {}
+    try { applyLayout(JSON.parse(localStorage.getItem(LAYOUT_KEY))); } catch (e) {}
   }
 
   function clearDropMarks() {
