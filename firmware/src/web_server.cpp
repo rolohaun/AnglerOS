@@ -17,6 +17,7 @@
 #include <LittleFS.h>
 #include <ESPAsyncWebServer.h>
 #include <ArduinoJson.h>
+#include <memory>
 
 static AsyncWebServer server(80);
 static AsyncWebSocket ws("/ws");
@@ -120,6 +121,37 @@ static void handleGcodeList(AsyncWebServerRequest *req) {
   }
 
   sendJson(req, 200, doc);
+}
+
+// Sends a file, or its first `bytes`, for the browser to draw. Never during a
+// print: the job reads its next lines from the same card.
+static void handleGcodeFile(AsyncWebServerRequest *req) {
+  if (!req->hasParam("name")) {
+    sendError(req, 400, "name required");
+    return;
+  }
+  if (printJobActive()) {
+    sendError(req, 409, "printing");
+    return;
+  }
+  auto file = std::make_shared<File>(gcodeOpen(req->getParam("name")->value()));
+  if (!*file || file->isDirectory()) {
+    sendError(req, 404, "not found");
+    return;
+  }
+  size_t len = file->size();
+  if (req->hasParam("bytes")) {
+    const long most = req->getParam("bytes")->value().toInt();
+    if (most > 0 && (size_t)most < len) len = most;
+  }
+  AsyncWebServerResponse *res = req->beginResponse(
+      "text/plain", len, [file, len](uint8_t *buf, size_t room, size_t sent) -> size_t {
+        if (printJobActive() || sent >= len) return 0;  // 0 ends the reply
+        powerNoteActivity();
+        return file->read(buf, min(room, len - sent));
+      });
+  res->addHeader("Cache-Control", "no-store");
+  req->send(res);
 }
 
 // One upload runs at a time; its state is only touched from the AsyncTCP task.
@@ -528,6 +560,7 @@ void webServerBegin(const char *fwVersion) {
 
   // G-code file management + print control.
   server.on("/api/gcode/list", HTTP_GET, handleGcodeList);
+  server.on("/api/gcode/file", HTTP_GET, handleGcodeFile);
   server.on("/api/gcode/upload", HTTP_POST, handleGcodeUploadDone,
             handleGcodeUploadChunk, handleGcodeUploadBody);
 

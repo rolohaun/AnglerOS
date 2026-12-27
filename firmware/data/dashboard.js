@@ -170,6 +170,7 @@
   function send(line, silent) {
     if (ws && ws.readyState === WebSocket.OPEN) {
       if (!silent) appendLog(line, 'sent');
+      if (!silent && /^M105\b/i.test(line)) tempAsked = Date.now();
       ws.send(line);
     } else if (!silent) {
       appendLog('! not connected: ' + line, 'err');
@@ -219,11 +220,21 @@
     appendLog(line);
   }
 
+  // Temperature reports are already in the Temperatures panel, and a bare "ok"
+  // follows every command of a print. A typed M105 still shows its answer.
+  let tempAsked = 0;
   function isTempNoise(line) {
-    // Temp reports, and the bare per-command "ok" acks that flood the console
-    // while a print job streams.
-    return /^ok\s+T:/.test(line) || /^T:.*B:/.test(line) || /^ok\s*$/.test(line);
+    if (/^\s*ok\s*$/.test(line)) return true;
+    if (!/^\s*(ok\s+)?T\d?:\s*-?[\d.]+/.test(line)) return false;
+    if (Date.now() - tempAsked > 3000) return true;
+    tempAsked = 0;
+    return false;
   }
+
+  document.getElementById('term-clear').addEventListener('click', () => {
+    logQueue = [];
+    logEl.textContent = '';
+  });
 
   // ---- Temperatures ----
   const tHot = document.getElementById('t-hotend');
@@ -558,10 +569,12 @@
     if (!files.length) {
       gcodeListEl.innerHTML = '<div class="muted gcode-empty">No files yet - upload a .gcode file.</div>';
     }
+    const previews = [];
     files.forEach((f) => {
       const row = document.createElement('div');
       row.className = 'gcode-row';
       row.innerHTML =
+        `<button class="gcode-thumb" title="Preview ${escapeHtml(f.name)}">&#9635;</button>` +
         `<button class="macro-run gcode-file" title="Print ${escapeHtml(f.name)}">` +
         `<span class="gcode-name">${escapeHtml(f.name)}</span>` +
         `<span class="gcode-size">${fmtBytes(f.size)}</span></button>` +
@@ -582,7 +595,9 @@
         postForm('/api/gcode/delete', { name: f.name }).then(() => loadFiles());
       });
       gcodeListEl.appendChild(row);
+      previews.push({ file: f, button: row.querySelector('.gcode-thumb') });
     });
+    if (data) GcodePreview.attach(previews);
     if (data) {
       filesStatusEl.textContent =
         (data.storage === 'sd' ? 'SD card' : 'Internal storage') +
@@ -614,6 +629,7 @@
           const elapsed = Math.max(0.25, (performance.now() - startedAt) / 1000);
           filesStatusEl.textContent =
             'Uploaded ' + file.name + ' - avg ' + fmtBytes(file.size / elapsed) + '/s';
+          GcodePreview.forget(file.name);
           loadFiles();
         }
         else if (xhr.status === 409) filesStatusEl.textContent = 'Busy: another upload is running, or this file is printing';

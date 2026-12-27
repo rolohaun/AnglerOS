@@ -1108,10 +1108,11 @@ select { cursor: pointer; }
 .job-actions button { flex: 1; }
 
 /* G-code files */
-.gcode-list { display: flex; flex-direction: column; gap: .4rem; margin-top: .3rem; }
+.gcode-list { display: flex; flex-direction: column; gap: .4rem; margin: .3rem .8rem 0; }
+#files-status { display: block; margin: .5rem .8rem .8rem; }
 .gcode-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 34px 34px;
+  grid-template-columns: 48px minmax(0, 1fr) 34px 34px;
   align-items: center;
   gap: .4rem;
   min-width: 0;
@@ -1138,6 +1139,45 @@ select { cursor: pointer; }
 }
 .gcode-size { color: var(--muted); font-size: .75rem; white-space: nowrap; }
 .gcode-row .btn-icon { min-height: 36px; }
+.gcode-thumb {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  background: #171a20;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+  overflow: hidden;
+}
+.gcode-thumb:hover { border-color: var(--accent); }
+.gcode-thumb img { width: 100%; height: 100%; }
+.preview {
+  width: min(720px, 94vw);
+  margin: auto;
+  padding: 1rem;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.preview::backdrop { background: rgba(0, 0, 0, .6); }
+.preview-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.preview-head strong { overflow-wrap: anywhere; }
+.preview-head button { width: auto; margin: 0; }
+.preview canvas {
+  display: block;
+  width: 100%;
+  height: min(60vh, 520px);
+  margin: .8rem 0;
+  background: #171a20;
+  border-radius: 8px;
+  cursor: grab;
+  touch-action: none;
+}
+.preview p { margin: 0; }
 .gcode-empty { padding: .6rem 0; }
 .upload-btn { cursor: pointer; display: inline-block; }
 
