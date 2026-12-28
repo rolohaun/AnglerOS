@@ -93,6 +93,7 @@ static void handleStatus(AsyncWebServerRequest *req) {
   pj["command"] = printJobCurrentCommand();
   pj["progress"] = printJobProgress();
   pj["elapsed"] = printJobElapsedSec();
+  pj["recovered"] = printJobRecovered();
   pj["bytes_sent"] = printJobBytesSent();
   pj["bytes_total"] = printJobBytesTotal();
   pj["storage"] = gcodeOnSd() ? "sd" : "littlefs";

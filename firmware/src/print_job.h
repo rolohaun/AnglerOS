@@ -26,5 +26,6 @@ String printJobFile();
 String printJobCurrentCommand();
 uint8_t printJobProgress();       // 0-100 (by bytes)
 uint32_t printJobElapsedSec();
+uint32_t printJobRecovered();     // lost printer replies this job got past
 uint64_t printJobBytesSent();
 uint64_t printJobBytesTotal();

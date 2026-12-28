@@ -92,9 +92,12 @@ static void startNextOutLocked() {
   size_t n = min((size_t)s_txPending.length(), (size_t)s_epOutMps);
   memcpy(s_outXfer->data_buffer, s_txPending.c_str(), n);
   s_outXfer->num_bytes = (int)n;
-  s_txPending.remove(0, n);
   s_outBusy = true;
-  if (usb_host_transfer_submit(s_outXfer) != ESP_OK) s_outBusy = false;
+  if (usb_host_transfer_submit(s_outXfer) != ESP_OK) {
+    s_outBusy = false;  // keep the bytes: the next send tries them again
+    return;
+  }
+  s_txPending.remove(0, n);
 }
 
 // Fire-and-forget control request (EP0 serializes them in submit order).

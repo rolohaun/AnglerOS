@@ -27,9 +27,20 @@ static uint32_t s_startMs = 0, s_endMs = 0;
 static int s_pending = 0;
 static uint32_t s_lastRxMs = 0;
 
-// Long heats (M190) and probes answer with "busy" keepalives, so the stall
-// timeout only trips when the printer goes completely silent.
+// Trips only when the printer goes completely silent. Temperature reports keep
+// coming even if an "ok" was lost, so that case is handled by checkIn() instead.
 static const uint32_t STALL_TIMEOUT_MS = 5UL * 60UL * 1000UL;
+
+// One lost command or "ok" would leave the job waiting forever. A printer that is
+// working on a command says "busy" every 2 s, so after a few seconds without
+// either, ask it to echo a marker. It runs commands in order: once the marker
+// comes back, everything sent before it has been dealt with.
+static const char CHECK_MARKER[] = "AnglerOS-check-";
+static const uint32_t CHECK_FIRST_MS = 5000, CHECK_MAX_MS = 80000;
+static uint32_t s_sent = 0;        // commands sent since boot; numbers the markers
+static uint32_t s_progressMs = 0;  // last command, "ok", "busy" or check
+static uint32_t s_checkMs = CHECK_FIRST_MS;  // doubles, so checks can't pile up
+static uint32_t s_recovered = 0;   // lost replies recovered from in this job
 
 // Read-ahead block, so scanning a line costs a memory read per byte rather than
 // a trip through the filesystem layers.
@@ -73,10 +84,39 @@ static bool readCommand(char *out, size_t &len) {
 
 static bool isActive(JobState s) { return s == JobState::Printing || s == JobState::Paused; }
 
+static void noteProgress() {
+  s_progressMs = millis();
+  s_checkMs = CHECK_FIRST_MS;
+}
+
 static void sendCmd(const char *cmd) {
   printerLinkSend(cmd);
+  s_sent++;
   s_pending++;
   s_lastRxMs = millis();
+  noteProgress();
+}
+
+static void checkIn() {
+  char cmd[40];
+  s_sent++;
+  s_pending++;
+  snprintf(cmd, sizeof(cmd), "M118 %s%lu", CHECK_MARKER, (unsigned long)s_sent);
+  printerLinkSend(cmd);
+  s_progressMs = millis();
+  s_checkMs = min(s_checkMs * 2, CHECK_MAX_MS);
+}
+
+// The marker is back: only its own "ok" and those of later commands are due.
+static void handleMarker(uint32_t number) {
+  if (!number || number > s_sent) return;
+  const int due = (int)(s_sent - number) + 1;
+  if (s_pending > due) {
+    s_recovered++;
+    Serial.println("[print] a reply from the printer was lost; carrying on");
+  }
+  s_pending = due;
+  noteProgress();
 }
 
 bool printJobInject(const char *cmd) {
@@ -100,6 +140,7 @@ bool printJobStart(const String &name) {
   s_blockLen = s_blockPos = 0;
   s_currentCommand[0] = '\0';
   s_pending = 0;
+  s_recovered = 0;
   s_startMs = millis();
   s_endMs = 0;
   s_state = JobState::Printing;
@@ -155,6 +196,14 @@ void printJobHandlePrinterLine(const String &line) {
   s_lastRxMs = millis();  // any traffic proves the printer is alive
   if (line.startsWith("ok")) {
     if (s_pending > 0) s_pending--;
+    noteProgress();
+    return;
+  }
+  const int at = line.indexOf(CHECK_MARKER);
+  if (at >= 0) {
+    handleMarker(strtoul(line.c_str() + at + sizeof(CHECK_MARKER) - 1, nullptr, 10));
+  } else if (line.indexOf("busy:") >= 0) {
+    noteProgress();
   }
 }
 
@@ -166,7 +215,10 @@ void printJobPump() {
   if (s_pending > 0) {
     if (millis() - s_lastRxMs > STALL_TIMEOUT_MS) {
       finish(JobState::Error);
+      sendSafeStop();  // it may still hear us
       Serial.println("[print] no response from printer; job stopped");
+    } else if (millis() - s_progressMs > s_checkMs) {
+      checkIn();
     }
     return;
   }
@@ -232,6 +284,11 @@ uint32_t printJobElapsedSec() {
   if (!s_startMs) return 0;
   uint32_t end = isActive(s_state) ? millis() : (s_endMs ? s_endMs : millis());
   return (end - s_startMs) / 1000;
+}
+
+uint32_t printJobRecovered() {
+  Lock lock(s_mutex);
+  return s_recovered;
 }
 
 uint64_t printJobBytesSent() {
