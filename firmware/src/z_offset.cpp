@@ -162,6 +162,9 @@ void zOffsetConsoleCommand(const char *line) {
   static const char *heights[] = {"M665", "M206", "M428", "M501", "M502"};
   for (const char *cmd : heights) {
     if (strncasecmp(line, cmd, 4) || isdigit(line[4])) continue;
+    // Without a new height it only reads or changes something else.
+    if (!strcmp(cmd, "M665") && !strpbrk(line + 4, "Hh")) continue;
+    if (!strcmp(cmd, "M206") && !strpbrk(line + 4, "Zz")) continue;
     Lock lock(s_mutex);
     s_store = Store::Unknown;
     s_adjust = 0;

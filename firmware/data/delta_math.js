@@ -163,6 +163,7 @@
   }
 
   // ---- Test ring ----
+  const PEEL = 0.15;  // gap between raft and ring, mm
   const SLOW_HOME = 'M203 X20 Y20 Z20';
   const LINE = 0.45, LOOPS = 4, FIRST = 0.2, LAYER = 0.25, RING_HEIGHT = 5;
 
@@ -197,25 +198,49 @@
     out.push('G1 Z5 F1200', `G1 Z${FIRST} F300`, 'G1 E6 F60');
     for (let k = 0; k < 3; k++) hexagon(across / 2 - 2 * LINE * k, 0.24, 900);
     out.push('G1 E-0.8 F1500', 'G1 Z1 F600');
-    const layers = 1 + Math.round((RING_HEIGHT - FIRST) / LAYER);
-    for (let l = 0; l < layers; l++) {
-      const first = l === 0, h = first ? 0.24 : LAYER;
-      const width = (k) => across + 2 * LINE * (k - (LOOPS - 1) / 2);
-      if (first) {
-        go(width(-4) / Math.sqrt(3), 0);
-        out.push(`G1 Z${FIRST} F300`, 'G1 E0.8 F1500', ';TYPE:Skirt');
-        for (let k = -4; k < 0; k++) hexagon(width(k), h, 900);
-      } else {
-        out.push(`G1 Z${(FIRST + LAYER * l).toFixed(3)} F600`);
+    // Raft: thick lines that fill in an uneven bed, a closed layer, then lines
+    // running across the walls, so the ring peels off.
+    const lay = (px, py, area, feed) => {
+      const e = Math.hypot(px - x, py - y) * area / (Math.PI * 1.75 * 1.75 / 4);
+      out.push(`G1 X${px.toFixed(3)} Y${py.toFixed(3)} E${e.toFixed(5)} F${feed}`);
+      x = px; y = py;
+    };
+    const loops = (count, gap, area, feed) => {
+      for (let i = 0; i < count; i++) {
+        const r = (across + 2 * gap * (i - (count - 1) / 2)) / Math.sqrt(3);  // a negative gap starts outside
+        go(r, 0);
+        for (let k = 1; k <= 6; k++) lay(r * Math.cos(rad(60 * k)), r * Math.sin(rad(60 * k)), area, feed);
       }
+    };
+    go((across + 4.8) / Math.sqrt(3), 0);
+    out.push('G1 Z0.25 F300', 'G1 E0.8 F1500', ';TYPE:Raft');
+    loops(7, -0.8, 0.21, 720);
+    out.push('G1 Z0.45 F600');
+    loops(11, 0.5, 0.1, 1500);
+    out.push('G1 Z0.65 F600');
+    const inner = across / 2 - 2.7, outer = across / 2 + 2.7, half = outer / Math.sqrt(3), steps = Math.round(2 * half / 0.5);
+    let outward = true, started = false;
+    for (let k = 0; k < 6; k++) {
+      const c = Math.cos(rad(60 * k + 30)), s = Math.sin(rad(60 * k + 30));
+      for (let i = 1; i < steps; i++) {
+        const t = -half + 2 * half * i / steps, near = Math.max(inner, Math.abs(t) * Math.sqrt(3));
+        (outward ? [near, outer] : [outer, near]).forEach((d) => {
+          const px = d * c - t * s, py = d * s + t * c;
+          if (started) lay(px, py, 0.1, 1500); else go(px, py);
+          started = true;
+        });
+        outward = !outward;
+      }
+    }
+    const layers = Math.round(RING_HEIGHT / LAYER), base = 0.65 + PEEL;
+    for (let l = 0; l < layers; l++) {
+      const first = l === 0;
+      const width = (k) => across + 2 * LINE * (k - (LOOPS - 1) / 2);
+      out.push(`G1 Z${(base + LAYER * (l + 1)).toFixed(3)} F600`);
       out.push(';TYPE:Outer wall');
       if (l === 1) out.push('M106 S128');
       if (l === 2) out.push('M106 S255');
-      for (let k = 0; k < LOOPS; k++) hexagon(width(k), h, first ? 900 : k === LOOPS - 1 ? 1200 : 1500);
-      if (first) {  // a thin brim, so the corners don't lift
-        out.push(';TYPE:Skirt');
-        for (let k = LOOPS; k < LOOPS + 2; k++) hexagon(width(k), h, 900);
-      }
+      for (let k = 0; k < LOOPS; k++) hexagon(width(k), LAYER, first ? 900 : k === LOOPS - 1 ? 1200 : 1500);
     }
     out.push('G1 E-1.5 F1500', 'M104 S0');
     if (o.bed > 0) out.push('M140 S0');

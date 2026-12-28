@@ -1183,6 +1183,20 @@ select { cursor: pointer; }
 .cal-measure { grid-template-columns: minmax(220px, 320px) minmax(0, 1fr); align-items: center; }
 .cal-controls { display: grid; gap: .8rem; }
 .cal-z { font-size: 2rem; font-weight: 750; font-variant-numeric: tabular-nums; }
+.cal-how { width: 100%; max-width: 690px; }
+.cal-how text { fill: var(--text); font-size: 15px; }
+.cal-how .m-head { font-weight: 700; font-size: 17px; }
+.cal-how .m-side { font-weight: 800; font-size: 24px; text-anchor: middle; }
+.cal-how .m-small { fill: var(--muted); font-size: 13px; text-anchor: middle; }
+.cal-how .m-ring { fill: #8b93a1; }
+.cal-how .m-hole { fill: var(--panel, #252a32); }
+.cal-how .m-dark { fill: #171a20; }
+.cal-how .m-out { fill: #ffb454; stroke: #ffb454; }
+.cal-how .m-in { fill: #4cc2ff; stroke: #4cc2ff; }
+.cal-how text.m-out { fill: #ffb454; stroke: none; font-weight: 700; }
+.cal-how text.m-in { fill: #4cc2ff; stroke: none; font-weight: 700; }
+.cal-how .m-line { stroke-width: 2.5; }
+.cal-how .m-jaw { stroke-width: 5; }
 .cal-map { width: 100%; }
 .cal-map circle { fill: #3a404b; }
 .cal-map .bed { fill: #171a20; stroke: var(--border); }
