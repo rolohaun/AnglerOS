@@ -329,6 +329,40 @@
   exButtons[1].addEventListener('click', () => extrude(-1));
   exStop.addEventListener('click', () => { send('M410'); endExtrude(); });
 
+  // ---- Machine ----
+  const mc = {};
+  ['speed', 'accel', 'fan', 'factor', 'note'].forEach((k) => { mc[k] = document.getElementById('mc-' + k); });
+  const speedButtons = document.querySelectorAll('[data-speed]');
+  const SLOWEST = 30, FASTEST = 200;
+  let factor = null, factorSetMs = 0;
+
+  function updateMachine(m) {
+    m = m || {};
+    ['speed', 'accel', 'fan'].forEach((k) => { mc[k].textContent = m[k] === undefined ? '--' : m[k]; });
+    // A status read just before a press still has the old setting.
+    if (Date.now() - factorSetMs > 2000) factor = m.factor === undefined ? null : m.factor;
+    showFactor();
+  }
+
+  function showFactor() {
+    mc.factor.textContent = factor === null ? '--' : factor;
+    const offline = !ws || ws.readyState !== WebSocket.OPEN;
+    speedButtons.forEach((b) => {
+      const by = +b.dataset.speed, now = factor === null ? 100 : factor;
+      b.disabled = offline || (by < 0 && now <= SLOWEST) || (by > 0 && now >= FASTEST);
+    });
+    mc.note.textContent = factor !== null && factor !== 100
+      ? 'Applies to every move, and stays until you change it or the printer restarts.' : '';
+  }
+
+  speedButtons.forEach((b) => b.addEventListener('click', () => {
+    const by = +b.dataset.speed;
+    factor = by ? Math.min(FASTEST, Math.max(SLOWEST, (factor === null ? 100 : factor) + by)) : 100;
+    factorSetMs = Date.now();
+    send('M220 S' + factor);
+    showFactor();
+  }));
+
   // No M105 polling here: the firmware polls the printer itself (and switches to
   // M155 auto-reports during a print) and broadcasts the replies to every client.
 
@@ -730,6 +764,7 @@
     const s = e.detail || {};
     updateJob(s.print);
     updateExtruder();
+    updateMachine(s.machine);
     zoPrinting = !!s.print && (s.print.state === 'printing' || s.print.state === 'paused');
     if (!zoBusy) updateZOffset(s.z_offset);
   });

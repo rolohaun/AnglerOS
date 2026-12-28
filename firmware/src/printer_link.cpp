@@ -1,4 +1,5 @@
 #include "printer_link.h"
+#include "machine_state.h"
 #include "printer_uart.h"
 #include "printer_usb.h"
 #include "print_job.h"
@@ -10,6 +11,7 @@ static void (*s_cb)(const String &) = nullptr;
 static void onLineFromTransport(const String &line) {
   printerStateHandleLine(line);
   zOffsetHandleLine(line);
+  machineStateHandleLine(line);
   printJobHandlePrinterLine(line);  // consume acks for the streaming job
   if (s_cb) s_cb(line);
 }
@@ -31,6 +33,7 @@ void printerLinkWait(uint32_t ms) { printerUsbWait(ms); }
 void printerLinkOnLine(void (*cb)(const String &)) { s_cb = cb; }
 
 void printerLinkSend(const String &line) {
+  machineStateHandleSent(line.c_str());
   // Prefer USB when a printer is actually attached; UART otherwise.
   if (printerUsbConnected()) {
     printerUsbSend(line);

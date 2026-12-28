@@ -5,6 +5,7 @@
 #include "storage_metrics.h"
 #include "flash_led.h"
 #include "gcode_store.h"
+#include "machine_state.h"
 #include "power.h"
 #include "print_job.h"
 #include "printer_state.h"
@@ -83,6 +84,8 @@ static void handleStatus(AsyncWebServerRequest *req) {
   doc["bed_target"] = printerStateBedTarget();
 
   zOffsetStatus(doc["z_offset"].to<JsonObject>());
+
+  machineStateStatus(doc["machine"].to<JsonObject>());
 
   JsonObject pj = doc["print"].to<JsonObject>();
   pj["state"] = printJobState();

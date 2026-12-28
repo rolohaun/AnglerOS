@@ -1,5 +1,6 @@
 #include "print_job.h"
 #include "gcode_store.h"
+#include "machine_state.h"
 #include "printer_link.h"
 #include "updater.h"
 #include "z_offset.h"
@@ -102,6 +103,7 @@ bool printJobStart(const String &name) {
   s_startMs = millis();
   s_endMs = 0;
   s_state = JobState::Printing;
+  machineStateJobStarted();
 
   // Switch Marlin to auto temperature reports for the duration of the job:
   // the firmware stops polling M105 while printing so stray "ok" replies can't

@@ -20,6 +20,7 @@
 #include "printer_state.h"
 #include "display.h"
 #include "z_offset.h"
+#include "machine_state.h"
 #include "updater.h"
 #include "power.h"
 #include "user_files.h"
@@ -96,6 +97,7 @@ void loop() {
   storageMetricsTick();
   printerStateTick();
   zOffsetTick();
+  machineStateTick();
   printerLinkPump();
   printJobPump();
   displayTick();

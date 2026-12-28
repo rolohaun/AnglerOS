@@ -200,10 +200,18 @@
               <span class="drag-handle" title="Drag panel">::</span>
             </div>
             <div class="machine-grid">
-              <label>Velocity <span>200 <b>mm/s</b></span></label>
-              <label>Acceleration <span>1500 <b>mm/s2</b></span></label>
-              <label>Square Corner <span>1 <b>mm/s</b></span></label>
-              <label>Fan <span>0 <b>%</b></span></label>
+              <label>Print speed <span><i id="mc-speed">--</i> <b>mm/s</b></span></label>
+              <label>Acceleration <span><i id="mc-accel">--</i> <b>mm/s&sup2;</b></span></label>
+              <label>Part cooling fan <span><i id="mc-fan">--</i> <b>%</b></span></label>
+              <label>Speed setting <span><i id="mc-factor">--</i> <b>%</b></span></label>
+            </div>
+            <div class="extrude-body">
+              <div class="extrude-go" role="group" aria-label="Speed setting">
+                <button type="button" class="btn-secondary" data-speed="-10">Slower</button>
+                <button type="button" class="btn-secondary" data-speed="0">100 %</button>
+                <button type="button" class="btn-secondary" data-speed="10">Faster</button>
+              </div>
+              <small id="mc-note" class="muted" role="status"></small>
             </div>
           </section>
 
