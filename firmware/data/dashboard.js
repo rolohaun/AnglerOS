@@ -88,6 +88,8 @@
   function wireDashboardDrag() {
     loadLayout();
     gridEl.querySelectorAll('[data-widget]').forEach((widget) => {
+      // Only the header drags the panel, so text inside it can be selected.
+      widget.addEventListener('mousedown', (e) => { widget.draggable = !!e.target.closest('.card-title'); });
       widget.addEventListener('dragstart', (e) => {
         if (e.target.closest('button, input, select, textarea')) {
           e.preventDefault();
@@ -231,6 +233,19 @@
     return false;
   }
 
+  // The clipboard API needs https, which the dongle doesn't have.
+  const copyBtn = document.getElementById('term-copy');
+  copyBtn.addEventListener('click', () => {
+    const box = document.createElement('textarea');
+    box.value = [...logEl.children].map((l) => l.textContent).join('\n');
+    box.style.cssText = 'position:fixed;opacity:0';
+    document.body.appendChild(box);
+    box.select();
+    const copied = document.execCommand('copy');
+    box.remove();
+    copyBtn.textContent = copied ? 'Copied' : 'Failed';
+    setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1500);
+  });
   document.getElementById('term-clear').addEventListener('click', () => {
     logQueue = [];
     logEl.textContent = '';

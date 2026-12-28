@@ -1,4 +1,5 @@
-// Guided delta calibration: paper test at seven points, then the math in
+// Guided delta calibration: paper test at seven points, the center once more to
+// catch anything that moved or stuck to the nozzle, then the math in
 // delta_math.js. Marlin's own G33 needs a probe or a screen on the mainboard.
 //
 // Every move is checked against the position Marlin reports before and after,
@@ -9,11 +10,12 @@
   const $ = (id) => document.getElementById('cal-' + id);
   const el = {};
   ['intro', 'measure', 'result', 'start', 'known', 'cancel', 'status', 'map', 'step', 'hint', 'z', 'next', 'back',
-    'table', 'flat', 'shape', 'keep', 'height', 'ring', 'nozzle', 'bed', 'save', 'again', 'undo', 'discard', 'warn'].forEach((k) => { el[k] = $(k); });
+    'table', 'readings', 'flat', 'shape', 'keep', 'height', 'ring', 'nozzle', 'bed', 'save', 'again', 'undo', 'discard', 'warn'].forEach((k) => { el[k] = $(k); });
   const jogs = document.querySelectorAll('[data-cal]');
   const widths = document.querySelectorAll('[data-ring]');  // outside and inside, toward A, B, C
   const LABELS = ['the center', 'tower A (front left)', 'the front, between A and B', 'tower B (front right)',
-    'the right, opposite A', 'tower C (back)', 'the left, opposite B'];
+    'the right, opposite A', 'tower C (back)', 'the left, opposite B', 'the center again, as a check'];
+  const SHORT = ['center', 'A', 'front', 'B', 'right', 'C', 'left'];
   const FAST = 1800, DOWN = 1200, JOG = 300;  // mm/min
 
   let connected = false, printing = false, unsavedZ = false;
@@ -198,7 +200,7 @@
       const l = await ask(['M203'], new RegExp('M203 X' + N + ' Y' + N + ' Z' + N), 8, 'M203');
       limits = [+l[1], +l[2], +l[3]];
       if (!(bedRadius > 5) || bedRadius >= old.radius * 1.5) throw new Error('The printer reported a bed size that makes no sense.');
-      pts = DeltaMath.points(bedRadius * 0.85);
+      pts = [...DeltaMath.points(bedRadius * 0.85), [0, 0]];
       say('Homing...');
       await home();
       show('measure');
@@ -263,8 +265,10 @@
     } else if (given.some((v) => v > 0)) warn = 'Fill in all six ring measurements to use them.';
     const level = el.height.checked ? 0 : touched[0][2];
     el.keep.disabled = !!ring;
-    fit = DeltaMath.fit(old, touched, level, ring || (el.keep.checked ? 'keep' : 'flat'));
+    const bed = touched.slice(0, SHORT.length), again = touched[SHORT.length][2] - touched[0][2];
+    fit = DeltaMath.fit(old, bed, level, ring || (el.keep.checked ? 'keep' : 'flat'));
     el.shape.textContent = '';
+    el.readings.textContent = 'Paper dragged at Z: ' + SHORT.map((n, i) => `${n} ${two(bed[i][2])}`).join(', ') + `, center again ${two(touched[SHORT.length][2])}.`;
     if (!fit) {
       el.table.textContent = '';
       el.flat.textContent = '';
@@ -285,10 +289,11 @@
       [name, two(a) + ' ' + unit, two(b) + ' ' + unit].forEach((t) => { tr.insertCell().textContent = t; });
       tr.classList.toggle('cal-changed', two(a) !== two(b));
     });
-    const zs = touched.map((t) => t[2]);
+    const zs = bed.map((t) => t[2]);
     const worst = fit.bumps.reduce((m, e, i) => (Math.abs(e) > Math.abs(fit.bumps[m]) ? i : m), 0);
     el.flat.textContent = `Height difference across the bed: ${two(Math.max(...zs) - Math.min(...zs))} mm now, about ${two(Math.max(...fit.errors) - Math.min(...fit.errors))} mm with the new settings.`;
-    if (warn) { /* already set: the ring numbers need attention first */ }
+    if (Math.abs(again) > 0.1) warn = `The center dragged ${two(Math.abs(again))} mm ${again > 0 ? 'higher' : 'lower'} the second time, so something changed along the way. Check for plastic on the nozzle or a loose bed or hotend, then measure again before saving.`;
+    else if (warn) { /* already set: the ring numbers need attention first */ }
     else if (Math.abs(fit.bumps[worst]) > 0.08) warn = `The reading at ${LABELS[worst]} does not fit the others. Consider measuring again.`;
     else if (fit.widthErrors.some((e) => Math.abs(e) > 0.15)) warn = 'The ring measurements do not fit the bed heights well. Check them.';
     else if (Math.abs(g.rod - old.rod) > 0.8) warn = `This only works out if the arms are about ${g.rod.toFixed(1)} mm, not ${old.rod.toFixed(1)} mm. Measure one from joint center to joint center before saving.`;
@@ -353,7 +358,7 @@
     const s = 38 / (bedRadius || 1);
     const dot = (p, i) => {
       const cls = i === index ? 'now' : touched[i] ? 'done' : '';
-      const z = touched[i] ? `<text x="${p[0] * s}" y="${-p[1] * s + 9}">${touched[i][2].toFixed(2)}</text>` : '';
+      const z = touched[i] ? `<text x="${p[0] * s}" y="${-p[1] * s + (i < SHORT.length ? 9 : -5)}">${touched[i][2].toFixed(2)}</text>` : '';
       return `<circle class="${cls}" cx="${p[0] * s}" cy="${-p[1] * s}" r="3"/>${z}`;
     };
     const tower = (n, d) => `<text class="tower" x="${47 * Math.cos(d * Math.PI / 180)}" y="${-47 * Math.sin(d * Math.PI / 180) + 2}">${n}</text>`;

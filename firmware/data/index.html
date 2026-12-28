@@ -61,6 +61,7 @@
               <span><span class="widget-ico">&gt;_</span>Console</span>
               <span class="card-actions">
                 <span id="link-state" class="link-pill link-off">disconnected</span>
+                <button id="term-copy" class="btn-secondary btn-sm" type="button">Copy</button>
                 <button id="term-clear" class="btn-secondary btn-sm" type="button">Clear</button>
                 <span class="drag-handle" title="Drag panel">::</span>
               </span>
@@ -387,7 +388,7 @@
             </ol>
             <strong>2. Measure the bed</strong>
             <ol>
-              <li>Clear the bed, clean the tip of the nozzle, and let it cool down.</li>
+              <li>Clear the bed. Heat the nozzle, wipe off all plastic, and let it cool down. Even a small blob spoils the readings.</li>
               <li>At each point, slide paper under the nozzle and lower it until the paper just drags.</li>
               <li>Use the same paper, and the same amount of drag, every time.</li>
             </ol>
@@ -418,6 +419,7 @@
           </div>
 
           <div class="cal-body" id="cal-result" hidden>
+            <p id="cal-readings"></p>
             <p id="cal-flat"></p>
             <p id="cal-shape"></p>
             <table id="cal-table" class="cal-table"></table>
